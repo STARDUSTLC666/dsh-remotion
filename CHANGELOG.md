@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.13.6 (2026-11-28)
+
+- 窄屏下视频工作台的操作按钮会换行，可直接点击刷新项目。
+- Wrap the video workbench actions on narrow screens so the refresh button remains tappable.
+
 ## 0.13.5 (2026-11-28)
 
 - 更新详情页现在会保留较新检查的结果，慢轮询返回时不再把版本或任务状态退回旧值。
