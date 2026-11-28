@@ -621,4 +621,9 @@ const MEDIA_WORKBENCH_CSS = `
 .media-workbench>.dsh-header .w-header-actions .w-button{padding-inline:9px}
 @container dsh-workbench (max-width:1060px){.media-workbench>.dsh-header{flex-wrap:wrap;height:auto;min-height:48px;padding-block:6px;row-gap:6px;column-gap:8px;overflow:visible}.media-workbench>.dsh-header>.dsh-header-leading{flex:0 1 auto;max-width:100%;overflow:visible;flex-wrap:wrap;gap:6px 8px}.media-workbench>.dsh-header .dsh-header-tabs{flex:0 1 auto;overflow:visible}.media-workbench>.dsh-header .w-tabs{flex-wrap:wrap;overflow:visible}.media-workbench>.dsh-header>.w-header-actions{margin-inline-start:auto;flex-wrap:wrap;gap:4px}}
 @container dsh-workbench (max-width:920px){.media-workbench .media-director-upper{grid-template-columns:1fr}.media-workbench .media-tracks-wrap{grid-template-columns:52px minmax(0,1fr)}}
+@container dsh-workbench (max-width:620px){
+  .media-workbench>.dsh-header>.w-header-actions{
+    flex:1 1 100%;min-width:0;max-width:100%;margin-inline-start:0;flex-wrap:wrap;
+  }
+}
 `;

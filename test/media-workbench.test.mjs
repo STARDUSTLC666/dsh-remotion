@@ -458,6 +458,16 @@ test('run() line-buffers chunked UTF-8 stdout, ignores trailing stderr in browse
   await assert.rejects(running, err => err.code === 'JOB_TIMEOUT' && /超时/.test(err.message))
 })
 
+test('HyperFrames pages use system font fallback without unresolved local font families', async t => {
+  const { store } = await fixture(t)
+  const project = await store.create({ ...fields, title: '中文标题' })
+  const sources = projectSources(project, 'hyperframes')
+  for (const file of ['index.html', 'compositions/scene-0.html']) {
+    assert.match(sources[file], /<html lang="zh">/)
+    assert.match(sources[file], /body\{margin:0;font-family:system-ui,sans-serif\}/)
+  }
+})
+
 test('tool output includes recent error logs on failure and output path on done; Remotion template adds CJK fallbacks & media loop', async t => {
   const { store } = await fixture(t), p = await store.create(fields)
   const src = projectSources(p, 'remotion')['src/index.jsx']
