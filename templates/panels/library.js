@@ -25,7 +25,14 @@ function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText
     h('search', { className: 'project-library-controls' },
       h('label', { htmlFor: controlId + '-query' }, t('搜索工程', 'Search projects'),
         h(W.Input, { id: controlId + '-query', icon: 'search', type: 'search', value: query, placeholder: searchHint, maxLength: 200, autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false,
-          onChange: e => change(e.target.value, order), onKeyDown: e => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); change('', order); } } })),
+          onChange: e => change(e.target.value, order),
+          onKeyDown: e => {
+            if (e.key !== 'Escape' || !query) return;
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            change('', order);
+          } })),
       h('label', { htmlFor: controlId + '-order' }, t('排序', 'Sort by'),
         h('select', { id: controlId + '-order', value: order, onChange: e => change(query, e.target.value) },
           h('option', { value: 'updated' }, t('最近更新', 'Recently updated')),

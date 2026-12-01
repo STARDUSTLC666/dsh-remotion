@@ -245,6 +245,41 @@ function createMiniEnv({ withHostPrimitives = false, throwStorage = false } = {}
   return { window, document, storage, dispatched, primitiveCalls, primitivesRequested: () => primitivesRequested, portalOverlays, React, plugin, render, findAll, effects }
 }
 
+test('Save and continue uses the same field validation as the editor', async () => {
+  const env = createMiniEnv()
+  const registrations = []
+  const locale = { getSnapshot: () => ({ active: 'zh' }) }
+  env.plugin.apply({ locale, slots: { inject(_name, fn) { fn() }, register(meta, component) { registrations.push({ meta, component }); return () => {} } } })
+  const view = registrations.find(item => item.meta.name === 'main').component
+  const render = () => env.render(view, { workbench: true, locale })
+  let tree = render()
+  for (const effect of [...env.effects]) await effect()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = render()
+  const find = predicate => env.findAll(tree, predicate)[0]
+  const button = label => find(node => node.type === 'button' && node.children.includes(label))
+  await button('新建视频').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = render()
+  find(node => node.props?.['data-director-mode'] === 'form').props.onClick()
+  tree = render()
+  const change = (suffix, value) => {
+    find(node => node.type === 'input' && node.props.id?.endsWith(suffix)).props.onChange({ target: { value } })
+    tree = render()
+  }
+  for (const [title, duration, valid] of [['', '12', false], ['关于春天', '31', false], ['关于春天', '', false], ['关于春天', '12', true]]) {
+    change('-title', title)
+    change('-duration', duration)
+    assert.equal(Boolean(button('保存工程').props.disabled), !valid)
+    button('返回项目').props.onClick()
+    tree = render()
+    assert.equal(Boolean(button('保存后继续').props.disabled), !valid)
+    assert.equal(Boolean(button('放弃修改并继续').props.disabled), false)
+    button('留在当前').props.onClick()
+    tree = render()
+  }
+})
+
 test('Workbench UI v2 integrates @deepseek-ai/dsh-client-ui-primitives lazily and falls back cleanly in standalone DOM', async () => {
   const hostEnv = createMiniEnv({ withHostPrimitives: true })
   assert.equal(hostEnv.primitivesRequested(), 0, 'must not require ui-primitives eagerly during module load')
