@@ -12,6 +12,8 @@ import { zip, strToU8, type AsyncZippable } from 'fflate'
 import { MediaStore, mediaId, MediaConflict, type TrashPathFn, type TrashPathsFn } from './media-store.js'
 import { MediaError, MEDIA_VERSIONS, MEDIA_TEMPLATES, projectSources, type MediaEngine, type MediaProject } from './media-templates.js'
 import { resolveNpmCli } from './npm-cli.js'
+import { cleanMediaLog } from './media-log.js'
+import { readBoundedJson, waitForPreview } from './media-runtime.js'
 
 type AbortReason = 'user' | 'timeout' | 'startup-timeout' | 'lock-lost' | 'dispose'
 interface MediaJob {
@@ -31,7 +33,7 @@ const mime: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp
 const PRECOMPRESSED_ASSET_RE = /\.(?:png|jpg|webp|mp3|m4a|mp4)$/i
 const RUN_INTERMEDIATES = ['public', 'src', 'compositions', 'vendor', 'node_modules', 'loopback.cjs', 'index.html', 'package.json', 'data.json', 'project.json', 'meta.json', 'hyperframes.json', 'DESIGN.md', 'README.md', 'setup.mjs']
 const BROWSER_PATH_MARKER = '__DSH_BROWSER_PATH__='
-const clean = (text: string) => text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@').replace(/(token|password|authorization)(\s*[=:]\s*)[^\s,;]+/gi, '$1$2[redacted]').slice(0, 1600)
+const clean = cleanMediaLog
 const errorMessage = (e: unknown) => clean(e instanceof Error ? e.message : String(e))
 function installedChromePaths(): string[] {
   if (process.platform === 'darwin') return ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
@@ -290,13 +292,14 @@ export class MediaWorkbench {
           const running = this.run(job, process.execPath, ['--require', join(dir, 'loopback.cjs'), this.cli(), ...args], dir).finally(() => { exited = true })
           // Poll the actual server; a chosen port or spawned process is not readiness.
           const poll = async () => {
-            for (let i = 0; i < 180; i++) {
-              job.controller.signal.throwIfAborted(); if (exited) return
-              try { const response = await fetch(url, { signal: AbortSignal.timeout(1500) }); const ready = response.ok; await response.body?.cancel().catch(() => {}); if (ready) { job.view.url = this.engine === 'hyperframes' ? url + '#project/' + job.view.id : url; this.setStage(job, 'preview-ready', '官方预览已就绪'); return } } catch {}
-              await new Promise(resolve => setTimeout(resolve, 500))
+            const ready = await waitForPreview(url, job.controller.signal, () => exited)
+            if (ready) {
+              job.view.url = this.engine === 'hyperframes' ? url + '#project/' + job.view.id : url
+              this.setStage(job, 'preview-ready', '官方预览已就绪')
+            } else if (!exited && !job.controller.signal.aborted) {
+              job.abortReason ??= 'startup-timeout'
+              job.controller.abort()
             }
-            job.abortReason ??= 'startup-timeout'
-            job.controller.abort()
           }
           await Promise.all([running, poll()])
         } else {
@@ -444,8 +447,7 @@ export class MediaWorkbench {
         value = await this.store.upload(mediaId(request.headers.get('x-project-id')), Number(request.headers.get('x-project-revision')), fileName, Buffer.concat(chunks))
       } else {
         if (!request.headers.get('content-type')?.startsWith('application/json')) throw new MediaError('请求格式无效。', 'BAD_REQUEST')
-        const text = await request.text(); if (Buffer.byteLength(text) > 16384) throw new MediaError('请求过大。', 'BAD_REQUEST')
-        const v = JSON.parse(text)
+        const v = await readBoundedJson(request)
         switch (v.action) {
           case 'list': {
             const [active, archived] = await Promise.all([this.store.listWithWarnings(false), this.store.listWithWarnings(true)])
@@ -541,59 +543,74 @@ export class MediaWorkbench {
 export function installMediaWorkbench(ctx: any, engine: MediaEngine): MediaWorkbench {
   const workbench = new MediaWorkbench(engine)
   const disposers: Array<() => void> = [() => workbench.dispose()]
-  ctx.inject?.(['connection'], (host: any) => {
-    const r1 = host.connection?.fetch?.register({ path: workbench.route, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: (request: Request) => workbench.fetch(request) })
-    const r2 = host.connection?.fetch?.register({ path: workbench.route + '/upload', methods: ['POST'], requestBody: 'streaming', fetch: (request: Request) => workbench.fetch(request) })
-    host.effect?.(() => () => { r2?.(); r1?.() })
-  })
-  for (const action of ['project', 'render']) {
-    const dispose = ctx.tools?.register({
-      name: engine + '_' + action,
-      description: action === 'project' ? '创建或读取本插件受管理视频工程，列出模板与环境。不会自动安装依赖或渲染。' : '准备官方渲染环境、启动预览/MP4任务、查询进度或取消。工程保存在 DSH 本地数据目录；首次准备环境会下载依赖。',
-      parameters: { type: 'object', properties: { action: { type: 'string', enum: action === 'project' ? ['list', 'create', 'get', 'update'] : ['prepare', 'preview', 'render', 'job', 'cancel'] }, id: { type: 'string' }, revision: { type: 'number' }, job: { type: 'string' }, fields: { type: 'object', properties: { template: { type: 'string', enum: ['title', 'product', 'slideshow'] }, title: { type: 'string' }, body: { type: 'string' }, format: { type: 'string', enum: ['landscape', 'portrait', 'square'] }, duration: { type: 'number' } }, required: ['template', 'title', 'body', 'format', 'duration'] } }, required: ['action'] },
-      output: {
-        schema: { type: 'object', additionalProperties: true },
-        render(_args: unknown, value: any) {
-          const lines = [engine === 'hyperframes' ? 'HyperFrames 视频工作台' : 'Remotion 视频工作台']
-          if (Array.isArray(value.projects)) {
-            lines.push('已保存工程：' + value.projects.length)
-            for (const project of value.projects) lines.push('- ' + project.title + '（版本 ' + project.revision + '；项目编号：' + project.id + '）')
-            if (value.corruptedCount) lines.push('注意：发现 ' + value.corruptedCount + ' 个损坏工程目录（原文件已保留，未影响其他工程）。')
-            lines.push(value.environment?.ready ? '渲染环境已就绪。' : '首次预览或导出前，请显式准备渲染环境。')
-          } else if (value.title) lines.push('工程：' + value.title + '（版本 ' + value.revision + '）', '项目编号：' + value.id)
-          else if (value.state) {
-            lines.push('任务状态：' + value.state, '任务编号：' + value.id, value.stage || '')
-            if (value.projectId) lines.push('项目编号：' + value.projectId)
-            if (value.state === 'running') lines.push('可用 action: job 查询，或 action: cancel 取消；job 参数使用上述任务编号。')
-            if (value.url) lines.push('预览：' + value.url)
-            if (value.state === 'done' && value.output) {
-              lines.push('成品编号：' + value.output)
-              if (value.projectId) lines.push('成品路径：' + join(workbench.store.root, 'projects', value.projectId, 'runs', value.output, 'final.mp4'))
-            }
-            if (value.state === 'failed' && Array.isArray(value.lines) && value.lines.length) {
-              lines.push('最近日志：\n' + value.lines.slice(-5).join('\n'))
-            }
-            if (value.message) lines.push(value.message)
-          }
-          return [{ type: 'text', text: lines.filter(Boolean).join('\n') }]
-        },
-      },
-      async execute(args: any) {
-        const allowed = action === 'project' ? ['list', 'create', 'get', 'update'] : ['prepare', 'preview', 'render', 'job', 'cancel']
-        if (!allowed.includes(args.action)) throw new Error('操作无效。')
-        const response = await workbench.fetch(new Request('http://dsh.internal' + workbench.route, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-media': '1' }, body: JSON.stringify(args) }))
-        const result: any = await response.json(); if (!result.ok) throw new Error(result.message); return result.value
-      },
-    })
-    if (typeof dispose === 'function') disposers.push(dispose)
-  }
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
-    for (const fn of disposers.splice(0).reverse()) fn()
+    for (const fn of disposers.splice(0).reverse()) { try { fn() } catch {} }
   }
-  ctx.effect?.(() => cleanup)
-  ctx.on?.('dispose', cleanup)
+  try {
+    ctx.inject?.(['connection'], (host: any) => {
+      if (cleaned) return
+      const routes: Array<() => void> = []
+      let routesCleaned = false
+      const cleanupRoutes = () => {
+        if (routesCleaned) return
+        routesCleaned = true
+        for (const fn of routes.splice(0).reverse()) { try { fn() } catch {} }
+      }
+      disposers.push(cleanupRoutes)
+      try {
+        const r1 = host.connection?.fetch?.register({ path: workbench.route, methods: ['GET', 'POST'], requestBody: 'streaming', fetch: (request: Request) => workbench.fetch(request) })
+        if (typeof r1 === 'function') routes.push(r1)
+        const r2 = host.connection?.fetch?.register({ path: workbench.route + '/upload', methods: ['POST'], requestBody: 'streaming', fetch: (request: Request) => workbench.fetch(request) })
+        if (typeof r2 === 'function') routes.push(r2)
+        host.effect?.(() => cleanupRoutes)
+      } catch (error) { cleanup(); throw error }
+    })
+    for (const action of ['project', 'render']) {
+      const dispose = ctx.tools?.register({
+        name: engine + '_' + action,
+        description: action === 'project' ? '创建或读取本插件受管理视频工程，列出模板与环境。不会自动安装依赖或渲染。' : '准备官方渲染环境、启动预览/MP4任务、查询进度或取消。工程保存在 DSH 本地数据目录；首次准备环境会下载依赖。',
+        parameters: { type: 'object', properties: { action: { type: 'string', enum: action === 'project' ? ['list', 'create', 'get', 'update'] : ['prepare', 'preview', 'render', 'job', 'cancel'] }, id: { type: 'string' }, revision: { type: 'number' }, job: { type: 'string' }, fields: { type: 'object', properties: { template: { type: 'string', enum: ['title', 'product', 'slideshow'] }, title: { type: 'string' }, body: { type: 'string' }, format: { type: 'string', enum: ['landscape', 'portrait', 'square'] }, duration: { type: 'number' } }, required: ['template', 'title', 'body', 'format', 'duration'] } }, required: ['action'] },
+        output: {
+          schema: { type: 'object', additionalProperties: true },
+          render(_args: unknown, value: any) {
+            const lines = [engine === 'hyperframes' ? 'HyperFrames 视频工作台' : 'Remotion 视频工作台']
+            if (Array.isArray(value.projects)) {
+              lines.push('已保存工程：' + value.projects.length)
+              for (const project of value.projects) lines.push('- ' + project.title + '（版本 ' + project.revision + '；项目编号：' + project.id + '）')
+              if (value.corruptedCount) lines.push('注意：发现 ' + value.corruptedCount + ' 个损坏工程目录（原文件已保留，未影响其他工程）。')
+              lines.push(value.environment?.ready ? '渲染环境已就绪。' : '首次预览或导出前，请显式准备渲染环境。')
+            } else if (value.title) lines.push('工程：' + value.title + '（版本 ' + value.revision + '）', '项目编号：' + value.id)
+            else if (value.state) {
+              lines.push('任务状态：' + value.state, '任务编号：' + value.id, value.stage || '')
+              if (value.projectId) lines.push('项目编号：' + value.projectId)
+              if (value.state === 'running') lines.push('可用 action: job 查询，或 action: cancel 取消；job 参数使用上述任务编号。')
+              if (value.url) lines.push('预览：' + value.url)
+              if (value.state === 'done' && value.output) {
+                lines.push('成品编号：' + value.output)
+                if (value.projectId) lines.push('成品路径：' + join(workbench.store.root, 'projects', value.projectId, 'runs', value.output, 'final.mp4'))
+              }
+              if (value.state === 'failed' && Array.isArray(value.lines) && value.lines.length) {
+                lines.push('最近日志：\n' + value.lines.slice(-5).join('\n'))
+              }
+              if (value.message) lines.push(value.message)
+            }
+            return [{ type: 'text', text: lines.filter(Boolean).join('\n') }]
+          },
+        },
+        async execute(args: any) {
+          const allowed = action === 'project' ? ['list', 'create', 'get', 'update'] : ['prepare', 'preview', 'render', 'job', 'cancel']
+          if (!allowed.includes(args.action)) throw new Error('操作无效。')
+          const response = await workbench.fetch(new Request('http://dsh.internal' + workbench.route, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-media': '1' }, body: JSON.stringify(args) }))
+          const result: any = await response.json(); if (!result.ok) throw new Error(result.message); return result.value
+        },
+      })
+      if (typeof dispose === 'function') disposers.push(dispose)
+    }
+    ctx.effect?.(() => cleanup)
+    ctx.on?.('dispose', cleanup)
+  } catch (error) { cleanup(); throw error }
   return workbench
 }

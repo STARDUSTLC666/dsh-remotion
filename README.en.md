@@ -24,7 +24,7 @@ Ships with the **OP-DSH Hardware Multi-Track Director Console**, 13 official Rem
 | **OP-DSH Director Console** | Recessed Live Stage Monitor (`16:9`/`9:16`/`1:1`, `TC` timecode & 24-LED matrix), tactile parameter strip & scrubbable Video/Caption/Pace timeline; 1-click toggle to classic **Form** |
 | **Official Skills & Templates** | 13 bundled official Remotion skills (pinned `4.0.545`), starter templates, project search, media ordering & archive restore |
 | **Studio Preview & Export** | Managed renderer setup, official Remotion Studio motion checks, local HD MP4 rendering & editable project backups |
-| **Unified Themes & Fonts** | Adapted for DSH `>=0.2.2-rc.3` with 13 bright studio themes and 8 dual-layer font pairings (default: style-matched font) synced across plugins |
+| **Unified Themes & Fonts** | Compatibility revision targets DSH `>=0.2.2-rc.1` (rc1/rc3 service validation; see matrix for UI limits) with 13 bright studio themes and 8 dual-layer font pairings (default: style-matched font) synced across plugins |
 
 <details>
 <summary>See a workbench example</summary>
@@ -40,15 +40,15 @@ Captured in a local DeepSeek Harness environment (Bright 8-Bit theme) with sampl
 Open **Plugins** in the DSH desktop app and install `dsh-remotion`, or use the CLI:
 
 ```bash
-dsh plugin --profile desktop add dsh-remotion
+dsh plugin --profile desktop add "./dist/dsh-remotion-0.13.7-compat.rc1.1.tgz"
 ```
 
-For the web profile, replace `desktop` with `web` and restart DSH. Requires DSH `>=0.2.2-rc.3`.
+For the web profile, replace `desktop` with `web` and restart DSH. This local revision requires DSH `>=0.2.2-rc.1`; host Node `>=24.9.0`. See the [upgrade guide](UPGRADE_GUIDE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md) for evidence and untested UI/profile boundaries.
 
 ## Start using it
 
 1. **Create or open a project**: Open Remotion in the sidebar to enter the **OP-DSH Director Console** (toggle to **Form** mode anytime in 1 click).
-2. **Direct & scrub scenes**: Pick `16:9`/`9:16`/`1:1`, templates, and 3–30s duration; edit lines in **Script**, then press `▶ Play` or scrub the Video / Caption / Pace tracks live.
+2. **Direct & scrub scenes**: Pick `16:9`/`9:16`/`1:1`, templates, and 3–30s duration; edit full-body text for title/product templates or per-image captions for slideshows, then press `▶ Play` or scrub the Video / Caption / Pace tracks live.
 3. **Organize media**: Save the project, then upload images, audio, or muted video clips and adjust ordering in **Media**.
 4. **Prepare renderer & Studio**: Initialize the official renderer in **Environment** on first use, then open Studio preview to verify motion.
 5. **Export MP4 & keep backups**: Confirm the pre-export summary to render HD MP4 locally, play/download from the monitor, and keep editable source archives.

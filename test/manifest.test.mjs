@@ -43,8 +43,10 @@ test('技能目录随包分发', () => {
   assert.ok(count >= 39, '文件数 ' + count)
 })
 
-test('名称与版本', () => {
+test('名称与版本符合 SemVer（允许明确的兼容预发布标识）', () => {
   const pkg = require('../package.json')
   assert.equal(pkg.name, 'dsh-remotion')
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
+  const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
+  assert.match(pkg.version, semver)
+  assert.match(pkg.version, /-compat\.rc1\.\d+$/)
 })
