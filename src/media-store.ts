@@ -11,6 +11,7 @@ export type TrashPathsFn = typeof movePathsToTrash
 
 const MEDIA_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const ASSET_EXT_RE = '(?:png|jpg|webp|mp3|wav|m4a|mp4)'
+const validTime = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
 
 export function mediaId(value: unknown): string {
   if (typeof value !== 'string' || !MEDIA_ID_RE.test(value)) throw new MediaError('项目或任务编号无效。', 'ID_INVALID')
@@ -84,9 +85,16 @@ export class MediaStore {
     }
     const p = JSON.parse(await readFile(file, 'utf8')) as MediaProject
     validateFields(p)
-    if (p.id !== id || !Number.isInteger(p.revision) || p.revision < 1 || !Array.isArray(p.assets) || p.assets.length > 12 || !Array.isArray(p.renders)) throw new MediaError('工程记录损坏；原文件已保留。', 'PROJECT_CORRUPT')
-    for (const a of p.assets) { mediaId(a.id); if (!new RegExp('^' + a.id + '\\.' + ASSET_EXT_RE + '$').test(a.file)) throw new MediaError('素材记录无效。', 'PROJECT_CORRUPT') }
-    for (const r of p.renders) mediaId(r.id)
+    if (p.id !== id || !Number.isInteger(p.revision) || p.revision < 1 || !validTime(p.updated) || !Array.isArray(p.assets) || p.assets.length > 12 || !Array.isArray(p.renders)) throw new MediaError('工程记录损坏；原文件已保留。', 'PROJECT_CORRUPT')
+    for (const a of p.assets) {
+      if (!a || typeof a !== 'object' || typeof a.name !== 'string' || typeof a.file !== 'string' || !['image', 'audio', 'video'].includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes < 0) throw new MediaError('素材记录无效。', 'PROJECT_CORRUPT')
+      mediaId(a.id)
+      if (!new RegExp('^' + a.id + '\\.' + ASSET_EXT_RE + '$').test(a.file)) throw new MediaError('素材记录无效。', 'PROJECT_CORRUPT')
+    }
+    for (const r of p.renders) {
+      if (!r || typeof r !== 'object' || !Number.isInteger(r.revision) || r.revision < 1 || !Number.isSafeInteger(r.bytes) || r.bytes < 0 || !validTime(r.created)) throw new MediaError('成片记录无效。', 'PROJECT_CORRUPT')
+      mediaId(r.id)
+    }
     return p
   }
   async listWithWarnings(archived = false): Promise<{ projects: MediaProject[]; corrupted: Array<{ id: string; detail: string }> }> {
@@ -111,7 +119,7 @@ export class MediaStore {
         }
       }
     }
-    projects.sort((a, b) => b.updated.localeCompare(a.updated))
+    projects.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated))
     return { projects, corrupted }
   }
   async list(archived = false): Promise<MediaProject[]> {

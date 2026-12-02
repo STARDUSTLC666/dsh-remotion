@@ -1,3 +1,5 @@
 node_modules/
 test/.media-fixture-*/
 *.log
+.audit/
+dist/

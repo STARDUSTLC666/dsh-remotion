@@ -8,30 +8,24 @@ function mediaFormatTc(seconds) {
 
 function buildDirectorScenes(fields, project, t) {
   const duration = Number.isInteger(fields.duration) && fields.duration >= 3 && fields.duration <= 30 ? fields.duration : 8;
-  const rawLines = String(fields.body || '').split('\n').map(line => line.trim()).filter(Boolean);
+  const body = String(fields.body || '').trim();
+  const rawLines = body.split('\n');
   const imageAssets = (project?.assets || []).filter(asset => asset.kind === 'image');
-  const count = fields.template === 'slideshow'
-    ? Math.max(rawLines.length, imageAssets.length, 3)
-    : Math.max(rawLines.length, 3);
-  const fallbackLabels = [
-    t('开场标题卡', 'Opening Title'),
-    t('核心内容帧', 'Core Visual'),
-    t('收尾落版', 'Closing Card'),
-  ];
+  const count = fields.template === 'slideshow' ? Math.max(imageAssets.length, 1) : 1;
   const scenes = [];
   const step = duration / count;
   for (let i = 0; i < count; i++) {
     const start = Number((i * step).toFixed(2));
     const end = i === count - 1 ? duration : Number(((i + 1) * step).toFixed(2));
-    const text = rawLines[i] || (rawLines.length === 1 && i > 0 ? rawLines[0] : '') || fallbackLabels[i % fallbackLabels.length];
+    const text = count > 1 ? (rawLines[i] ?? '') : body;
     scenes.push({
       index: i,
       start,
       end,
-      label: rawLines[i] ? rawLines[i].slice(0, 18) : fallbackLabels[i % fallbackLabels.length],
+      label: text.trim().slice(0, 18) || t('场景 ', 'Scene ') + (i + 1),
       caption: text,
       colorIndex: i % 4,
-      imageAsset: imageAssets[i] || (imageAssets.length && fields.template === 'slideshow' ? imageAssets[i % imageAssets.length] : null),
+      imageAsset: imageAssets[i] || null,
     });
   }
   return { duration, rawLines, imageAssets, scenes };
@@ -275,7 +269,7 @@ function MediaDirectorConsole({
               icon: 'edit',
               'aria-expanded': scriptOpen,
               onClick: () => setScriptOpen(prev => !prev),
-            }, t('分镜脚本', 'Script') + ' (' + (rawLines.length || 0) + ')'),
+            }, t('分镜脚本', 'Script') + ' (' + scenes.length + ')'),
             h(W.Button, {
               size: 'sm',
               icon: 'image',
@@ -289,7 +283,9 @@ function MediaDirectorConsole({
               disabled: running,
               maxLength: 360,
               rows: 4,
-              placeholder: t('每行对应一个分镜场景…', 'One line per scene…'),
+              placeholder: fields.template === 'slideshow' && scenes.length > 1
+                ? t('每张图片对应一页，正文每行对应一张图片…', 'Each image is one scene; one caption line per image…')
+                : t('输入正文，换行会保留在同一场景中…', 'Enter body text; line breaks stay in the same scene…'),
               onChange: e => { setFields({ ...fields, body: e.target.value }); setDirty(true); },
             })) : null),
         slideshowWarning ? h(W.Status, { tone: 'warn' }, slideshowWarning) : null,
@@ -557,7 +553,7 @@ const MEDIA_WORKBENCH_CSS = `
 .media-workbench .media-stage-engine-tag{opacity:0.85}
 .media-workbench .media-stage-frame-body{position:relative;z-index:1;margin:auto 0;padding:10px 0;text-align:center}
 .media-workbench .media-stage-title{font-size:clamp(16px,2.2vw,23px);line-height:1.25;font-weight:700;color:#f8fafc;text-shadow:0 2px 10px rgba(15,23,42,0.45);overflow-wrap:anywhere}
-.media-workbench .media-stage-caption{margin:8px auto 0;max-width:44ch;font-size:13px;line-height:1.5;color:#cbd5e1;overflow-wrap:anywhere}
+.media-workbench .media-stage-caption{margin:8px auto 0;max-width:44ch;font-size:13px;line-height:1.5;color:#cbd5e1;overflow-wrap:anywhere;white-space:pre-line}
 .media-workbench .media-stage-progress-track{position:relative;z-index:1;height:4px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden}
 .media-workbench .media-stage-progress-fill{height:100%;border-radius:999px;background:#e85d2a}
 .media-workbench .media-stage-video-wrap{width:100%;display:flex;justify-content:center}
