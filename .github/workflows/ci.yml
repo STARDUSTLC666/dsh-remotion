@@ -24,7 +24,20 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
+      - name: Check lint and install the two official host fixtures
+        if: runner.os == 'Linux' && matrix.node == '24'
+        run: |
+          pnpm run lint
+          for rc in 1 3; do
+            host="0.2.2-rc.${rc}"
+            npm install --prefix ".audit/runtime-fixture/rc${rc}" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org \
+              @deepseek-ai/cordis@4.1.0 "@deepseek-ai/dsh-skill@$host" "@deepseek-ai/dsh-tools@$host" \
+              "@deepseek-ai/dsh-system-prompt@$host" "@deepseek-ai/dsh-client-connection@$host"
+          done
       - run: pnpm test
+      - name: Require both host lifecycle probes
+        if: runner.os == 'Linux' && matrix.node == '24'
+        run: pnpm run test:host
       - run: node --check lib/client.js
       - run: node --test .github/scripts/npm-registry-verification.test.mjs
       - name: Verify committed lib/ matches build output

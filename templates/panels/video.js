@@ -553,7 +553,7 @@ const MEDIA_WORKBENCH_CSS = `
 .media-workbench .media-stage-engine-tag{opacity:0.85}
 .media-workbench .media-stage-frame-body{position:relative;z-index:1;margin:auto 0;padding:10px 0;text-align:center}
 .media-workbench .media-stage-title{font-size:clamp(16px,2.2vw,23px);line-height:1.25;font-weight:700;color:#f8fafc;text-shadow:0 2px 10px rgba(15,23,42,0.45);overflow-wrap:anywhere}
-.media-workbench .media-stage-caption{margin:8px auto 0;max-width:44ch;font-size:13px;line-height:1.5;color:#cbd5e1;overflow-wrap:anywhere}
+.media-workbench .media-stage-caption{margin:8px auto 0;max-width:44ch;font-size:13px;line-height:1.5;color:#cbd5e1;overflow-wrap:anywhere;white-space:pre-line}
 .media-workbench .media-stage-progress-track{position:relative;z-index:1;height:4px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden}
 .media-workbench .media-stage-progress-fill{height:100%;border-radius:999px;background:#e85d2a}
 .media-workbench .media-stage-video-wrap{width:100%;display:flex;justify-content:center}

@@ -17,8 +17,12 @@ test('JSON accepts an exact byte boundary and rejects multibyte overflow', async
   assert.deepEqual(await readBoundedJson(request(text), bytes), { title: '字' })
   await assert.rejects(readBoundedJson(request(text), bytes - 1), e => e.code === 'BAD_REQUEST')
 })
-test('JSON rejects scalar, array, null and malformed documents', async () => {
-  for (const body of ['null', '[]', '1', 'true', '{']) await assert.rejects(readBoundedJson(request(body)))
+test('invalid JSON and UTF-8 get a stable error without quoting the input or retaining the reader', async () => {
+  for (const body of ['null', '[]', '1', 'true', 'not-json-fixture', new Uint8Array([0xff])]) {
+    const req = request(body)
+    await assert.rejects(readBoundedJson(req), { code: 'BAD_REQUEST', message: '请求格式无效。' })
+    assert.equal(req.body.locked, false)
+  }
 })
 test('aborting a stalled request cancels the producer and rejects promptly', async () => {
   let cancelled = false

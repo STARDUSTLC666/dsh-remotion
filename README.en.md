@@ -40,10 +40,10 @@ Captured in a local DeepSeek Harness environment (Bright 8-Bit theme) with sampl
 Open **Plugins** in the DSH desktop app and install `dsh-remotion`, or use the CLI:
 
 ```bash
-dsh plugin --profile desktop add "./dist/dsh-remotion-0.13.7-compat.rc1.1.tgz"
+dsh plugin --profile desktop add dsh-remotion
 ```
 
-For the web profile, replace `desktop` with `web` and restart DSH. This local revision requires DSH `>=0.2.2-rc.1`; host Node `>=24.9.0`. See the [upgrade guide](UPGRADE_GUIDE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md) for evidence and untested UI/profile boundaries.
+For the web profile, replace `desktop` with `web`. Version 0.13.8 supports DSH `>=0.2.2-rc.1`; the rc.1 and rc.3 hosts require Node `>=24.9.0`. See the [upgrade guide](UPGRADE_GUIDE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md) for rollback and validation limits.
 
 ## Start using it
 

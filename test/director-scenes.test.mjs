@@ -24,6 +24,9 @@ function director() {
   return { build: context.build, render(props) { cursor = 0; return context.render(props) }, states }
 }
 const plain = value => JSON.parse(JSON.stringify(value))
+test('the stage monitor displays caption line breaks like the rendered composition', () => {
+  assert.match(source, /\.media-stage-caption\s*\{[^}]*white-space:\s*pre-line\b/)
+})
 function nodes(tree) { return typeof tree === 'object' && tree !== null ? [tree, ...tree.children.flatMap(nodes)] : [] }
 function text(tree) { return typeof tree === 'object' && tree !== null ? tree.children.map(text).join('') : String(tree) }
 

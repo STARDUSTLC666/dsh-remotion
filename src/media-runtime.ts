@@ -18,15 +18,22 @@ export async function readBoundedJson(request: Request, limit = 16384): Promise<
       if (chunk.done) break
       size += chunk.value.byteLength
       if (size > limit) throw new MediaError('请求过大。', 'BAD_REQUEST')
-      chunks.push(chunk.value)
+      if (chunk.value.byteLength) chunks.push(chunk.value)
     }
-    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)))
+    let value: unknown
+    try {
+      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)))
+    } catch {
+      // Parser diagnostics can contain fragments of the submitted document.
+      throw new MediaError('请求格式无效。', 'BAD_REQUEST')
+    }
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new MediaError('请求格式无效。', 'BAD_REQUEST')
     return value as Record<string, unknown>
   } finally {
     signal.removeEventListener('abort', cancel)
     // Cleanup must not let an uncooperative producer defeat the read deadline.
     void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 

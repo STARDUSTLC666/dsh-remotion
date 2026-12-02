@@ -40,10 +40,10 @@
 在 DSH 桌面版「插件」面板安装 `dsh-remotion`，或使用命令行：
 
 ```bash
-dsh plugin --profile desktop add "./dist/dsh-remotion-0.13.7-compat.rc1.1.tgz"
+dsh plugin --profile desktop add dsh-remotion
 ```
 
-网页版将 `desktop` 改为 `web`，安装后重启 DSH。本地修订要求 DSH `>=0.2.2-rc.1`；宿主 Node `>=24.9.0`。安装包、回滚与验收边界见 [升级指南](UPGRADE_GUIDE.md) 和 [兼容矩阵](COMPATIBILITY_MATRIX.md)。
+网页版将 `desktop` 改为 `web`。从 0.13.8 起支持 DSH `>=0.2.2-rc.1`；rc.1/rc.3 宿主要求 Node `>=24.9.0`。安装、回滚与验收边界见 [升级指南](UPGRADE_GUIDE.md) 和 [兼容矩阵](COMPATIBILITY_MATRIX.md)。
 
 ## 开始使用
 

@@ -1,8 +1,8 @@
 # 更新记录
 
-## 0.13.7-compat.rc1.1 (2026-12-02)
+## 0.13.8 (2026-12-02)
 
-本地兼容修订，基于上游 v0.13.7 / 71bed8ff73e405690dc89206fb92298c2ac05076；未发布到 npm。
+- Support DSH 0.2.2-rc.1, bound JSON reads and preview startup, preserve damaged project files, and align director captions with rendered scenes. No project or settings migration is needed.
 
 - 依据 rc1/rc3 官方源码和真实服务验证，将 DSH 最低门槛改为 rc.1；保留原技能、工具和配置。
 - JSON 路由改为 streaming，边读限制 16 KiB、10 秒、支持取消；预览采用总 deadline 与单次 fetch 超时。
