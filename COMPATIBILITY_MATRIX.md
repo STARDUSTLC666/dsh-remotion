@@ -1,5 +1,7 @@
 # DSH rc1 / rc3 兼容性矩阵
 
+**0.13.8 正式版补充：** 两版宿主都按路径指定请求体模式。原有 `GET /workbench` 保留为 `buffered`（GET 无请求体），JSON 操作改走 `POST /workbench/actions`，素材继续走 `POST /workbench/upload`；两个 POST 都是 `streaming`。每次激活实际注册三条路由。正式版服务探针每版 14 项，包括创建工程、通过原有 GET 地址下载源码 ZIP；下表记录的是较早的候选版，不能用于推断正式版的路由数。
+
 日期：2026-12-02。本地修订：0.13.7-compat.rc1.1。文中的 rc1/rc3 分别是官方包版本 0.2.2-rc.1 / 0.2.2-rc.3。
 
 ## 证据层级

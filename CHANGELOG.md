@@ -1,6 +1,8 @@
 # 更新记录
 
-## 0.13.8 (2026-12-02)
+## 0.13.8 (2026-12-03)
+
+- 保留素材、工程 ZIP 和 MP4 的原有 GET 下载地址，JSON 操作改走独立的流式 POST 路由；升级时如已开着工作台，请刷新页面。
 
 - Support DSH 0.2.2-rc.1, bound JSON reads and preview startup, preserve damaged project files, and align director captions with rendered scenes. No project or settings migration is needed.
 

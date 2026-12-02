@@ -79,7 +79,7 @@ function registrationFixture(t, { toolFailure, routeFailure, throwing = [], effe
   }
   const host = {
     connection: { fetch: { register(route) {
-      const key = route.path.endsWith('/upload') ? 'route-upload' : 'route-main'
+      const key = 'route-' + (route.path.split('/').at(-1) === 'workbench' ? 'main' : route.path.split('/').at(-1))
       if (routeFailure?.key === key) throw routeFailure.error
       routes.add(key); return release(routes, key)
     } } },
@@ -103,7 +103,7 @@ test('a throwing tool disposer releases remaining tools, routes and workbench ex
   const workbench = installMediaWorkbench(f.ctx, 'remotion')
   for (const cleanup of [...f.effects, ...f.listeners, ...f.hostEffects]) { assert.doesNotThrow(cleanup); assert.doesNotThrow(cleanup) }
   assert.equal(f.tools.size, 0); assert.equal(f.routes.size, 0)
-  assert.deepEqual(Object.fromEntries(f.calls), { remotion_render: 1, remotion_project: 1, 'route-upload': 1, 'route-main': 1 })
+  assert.deepEqual(Object.fromEntries(f.calls), { remotion_render: 1, remotion_project: 1, 'route-upload': 1, 'route-actions': 1, 'route-main': 1 })
   assert.deepEqual(f.disposed, [workbench])
 })
 
@@ -115,12 +115,13 @@ test('second tool registration failure rolls back acquired resources and preserv
   assert.equal(f.calls.get('remotion_project'), 1); assert.equal(f.calls.get('route-main'), 1); assert.equal(f.calls.get('route-upload'), 1)
 })
 
-test('second route registration failure releases the first route even when rollback throws', t => {
+test('upload registration failure releases both earlier routes even when rollback throws', t => {
   const error = new Error('fixture upload registration')
   const f = registrationFixture(t, { routeFailure: { key: 'route-upload', error }, throwing: ['route-main'] })
   assert.throws(() => installMediaWorkbench(f.ctx, 'remotion'), actual => actual === error)
   assert.equal(f.routes.size, 0); assert.equal(f.tools.size, 0); assert.equal(f.disposed.length, 1)
   assert.equal(f.calls.get('route-main'), 1)
+  assert.equal(f.calls.get('route-actions'), 1)
 })
 
 test('route service cleanup isolates throwing disposers and stays idempotent during later plugin disposal', t => {
@@ -146,7 +147,7 @@ test('late connection injection cannot register routes after plugin teardown', t
   assert.equal(f.routes.size, 0); assert.equal(f.tools.size, 0); assert.equal(f.disposed.length, 1)
 })
 
-test('main JSON and upload routes hand streams directly to the plugin before host buffering', t => {
+test('downloads keep their bodyless GET URL while action and upload POST requests stream', t => {
   const routes = [], cleanup = []
   t.after(() => { for (const fn of cleanup) fn() })
   installMediaWorkbench({
@@ -155,8 +156,9 @@ test('main JSON and upload routes hand streams directly to the plugin before hos
     },
     on(event, callback) { if (event === 'dispose') cleanup.push(callback) },
   }, 'remotion')
-  assert.deepEqual(routes.map(route => ({ path: route.path, requestBody: route.requestBody })), [
-    { path: '/api/dsh-remotion/workbench', requestBody: 'streaming' },
-    { path: '/api/dsh-remotion/workbench/upload', requestBody: 'streaming' },
+  assert.deepEqual(routes.map(({ path, methods, requestBody }) => [path, methods, requestBody]), [
+    ['/api/dsh-remotion/workbench', ['GET'], 'buffered'],
+    ['/api/dsh-remotion/workbench/actions', ['POST'], 'streaming'],
+    ['/api/dsh-remotion/workbench/upload', ['POST'], 'streaming'],
   ])
 })

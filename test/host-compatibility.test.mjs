@@ -12,7 +12,7 @@ for (const release of ['rc1', 'rc3']) {
     assert.equal(run.status, 0, run.stderr + run.stdout)
     const result = JSON.parse(run.stdout.trim().split('\n').at(-1))
     assert.deepEqual(result.errors, [])
-    assert.equal(result.checks.length, 13)
+    assert.equal(result.checks.length, 14)
     for (const check of result.checks) assert.equal(check.pass, true, check.name + ': ' + JSON.stringify(check.evidence))
   })
 }

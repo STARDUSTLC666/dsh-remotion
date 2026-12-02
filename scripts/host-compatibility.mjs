@@ -24,10 +24,18 @@ try {
   const health=await ctx.tools.get('remotion_health').execute({},{signal:new AbortController().signal});
   check('health-uses-real-async-skill-registry',health.ok===true,{ok:health.ok,count:health.skills?.length,codes:health.skills?.map(x=>x.code)});
   const routes=[...ctx.connection.fetchRoutes.keys()];
-  check('two-routes-registered',routes.length===2,routes);
-  const route=routes.find(x=>!x.endsWith('/upload'));
+  check('three-routes-registered',routes.length===3,routes);
+  const route=routes.find(x=>x.endsWith('/workbench'));
   const handler=ctx.connection.createSharedFetchHandler('api');
-  check('body-mode-forwarded',handler.requestBodyMode({method:'POST',url:new URL(route,'http://dsh.internal')})==='streaming'&&handler.requestBodyMode({method:'POST',url:new URL(route+'/upload','http://dsh.internal')})==='streaming',{main:handler.requestBodyMode({method:'POST',url:new URL(route,'http://dsh.internal')}),upload:handler.requestBodyMode({method:'POST',url:new URL(route+'/upload','http://dsh.internal')})});
+  const url=suffix=>new URL(route+suffix,'http://dsh.internal');
+  const modes=[['GET',''],['POST','/actions'],['POST','/upload']].map(([method,suffix])=>handler.requestBodyMode({method,url:url(suffix)}));
+  check('body-mode-forwarded',modes.join(',')==='buffered,streaming,streaming',modes);
+  const created=await handler.fetch(new Request(url('/actions'),{method:'POST',headers:{'x-dsh-media':'1','content-type':'application/json'},body:JSON.stringify({action:'create',fields:{title:'Host fixture',body:'Two\nlines',template:'title',format:'landscape',duration:4}})}),owner);
+  const saved=await created.json();
+  const source=url('');source.search=new URLSearchParams({id:saved.value.id,kind:'source'});
+  const zip=await handler.fetch(new Request(source),owner);
+  const signature=Buffer.from(await zip.arrayBuffer()).subarray(0,4).toString('hex');
+  check('download-source-after-json-create',saved.ok&&zip.ok&&signature==='504b0304',{status:zip.status,signature});
   const denied=await handler.fetch(new Request(new URL(route,'http://dsh.internal')),{principal:{kind:'api'}});
   check('shared-route-denies-non-owner',denied.status===403,{status:denied.status});
   const probePath='/api/dsh-api-audit/streaming-probe';
@@ -42,7 +50,7 @@ try {
   check('routes-removed-on-dispose',ctx.connection.fetchRoutes.size===0,[...ctx.connection.fetchRoutes.keys()]);
   const reloaded=await ctx.plugin(plugin,{});
   const reloadedHealth=await ctx.tools.get('remotion_health').execute({},{signal:new AbortController().signal});
-  check('reload-registers-exactly-once',reloaded.state===2&&ctx.tools.definitions().length===3&&(await ctx.skills.list()).length===13&&ctx.connection.fetchRoutes.size===2&&reloadedHealth.ok===true,{state:reloaded.state,tools:ctx.tools.definitions().length,skills:(await ctx.skills.list()).length,routes:ctx.connection.fetchRoutes.size,health:reloadedHealth.ok});
+  check('reload-registers-exactly-once',reloaded.state===2&&ctx.tools.definitions().length===3&&(await ctx.skills.list()).length===13&&ctx.connection.fetchRoutes.size===3&&reloadedHealth.ok===true,{state:reloaded.state,tools:ctx.tools.definitions().length,skills:(await ctx.skills.list()).length,routes:ctx.connection.fetchRoutes.size,health:reloadedHealth.ok});
   await reloaded.dispose();
   check('reload-disposes-cleanly',ctx.tools.definitions().length===0&&(await ctx.skills.list()).length===0&&ctx.connection.fetchRoutes.size===0,{tools:ctx.tools.definitions().length,skills:(await ctx.skills.list()).length,routes:ctx.connection.fetchRoutes.size});
 } catch(error){result.errors.push({name:error.name,message:error.message,stack:error.stack});process.exitCode=1;} finally {try{await ctx.fiber.dispose();}catch(error){result.errors.push({cleanup:error.message});process.exitCode=1;}}
