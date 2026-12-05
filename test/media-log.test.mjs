@@ -32,6 +32,38 @@ test('log retains non-sensitive diagnostics and removes ANSI color sequences', (
   assert.equal(cleanMediaLog(''), '')
 })
 
+
+for (const [label, input, expected] of [
+ ['JSON token', '{"token":"'+canary+'s'.repeat(5000), '{"token":"[redacted]"'],
+ ['escaped quoted password', 'password="'+canary+'s'.repeat(5000)+String.fromCharCode(92), 'password="[redacted]"'],
+ ['single-quoted password', "password='"+canary+'s'.repeat(5000), "password='[redacted]'"],
+ ['URL credentials', 'https://user:'+canary+'s'.repeat(5000), 'https://[redacted]@'],
+]) {
+ test('truncated secret prefix redacts '+label, () => {
+  const output=cleanMediaLog(input.slice(0,4096),true)
+  assert.equal(output.includes(canary),false)
+  assert.ok(output.startsWith(expected))
+  assert.match(output,/截断/)
+  assert.ok(output.length<=1600)
+ })
+}
+for (const cutoff of [100,1590,1600,2000,4095,4096]) {
+ test('truncated URL username is redacted before its colon at '+cutoff+' characters',()=>{
+  const raw='https://'+canary+'u'.repeat(5000)+':p@registry.example.test/pkg'
+  const output=cleanMediaLog(raw.slice(0,cutoff),true)
+  assert.equal(output.includes(canary),false)
+  assert.ok(output.startsWith('https://[redacted]@'))
+  assert.match(output,/截断/)
+  assert.ok(output.length<=1600)
+ })
+}
+test('display clamp marks a shortened diagnostic without altering ordinary host ports', () => {
+ assert.match(cleanMediaLog('x'.repeat(2000)),/截断/)
+ assert.equal(cleanMediaLog('x'.repeat(2000)).length,1600)
+ assert.equal(cleanMediaLog('http://localhost:8080'),'http://localhost:8080')
+ assert.equal(cleanMediaLog('http://localhost:8080/path',true),'http://localhost:8080/path … [日志已截断]')
+})
+
 test('log bounds each sanitized line to 1600 characters', () => {
   const output = cleanMediaLog('x'.repeat(1595) + ' token=' + canary)
   assert.equal(output.length, 1600)

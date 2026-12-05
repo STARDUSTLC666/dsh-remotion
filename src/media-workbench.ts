@@ -52,7 +52,7 @@ function zipAsync(files: AsyncZippable): Promise<Uint8Array> {
 }
 function childEnv(root: string): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(process.env)) if (/^(path|pathext|systemroot|windir|userprofile|home|appdata|localappdata|https?_proxy|all_proxy|no_proxy|comspec|programfiles|programfiles\(x86\)|hyperframes_browser_path|remotion_browser_executable|puppeteer_download_base_url)$/i.test(key)) result[key] = value
+  for (const [key, value] of Object.entries(process.env)) if (/^(path|pathext|systemroot|windir|userprofile|home|appdata|localappdata|https?_proxy|all_proxy|no_proxy|comspec|programfiles|programfiles\(x86\)|hyperframes_browser_path|hyperframes_chrome_sandbox|remotion_browser_executable|puppeteer_download_base_url)$/i.test(key)) result[key] = value
   return { ...result, ELECTRON_RUN_AS_NODE: '1', DSH_DESKTOP_NODE_EXECUTABLE: process.execPath, HOME: join(root, 'user-home'), USERPROFILE: join(root, 'user-home'), APPDATA: join(root, 'user-home', 'AppData/Roaming'), LOCALAPPDATA: join(root, 'user-home', 'AppData/Local'), CI: '1', NO_COLOR: '1', BROWSER: 'none', TEMP: join(root, 'tmp'), TMP: join(root, 'tmp'), TMPDIR: join(root, 'tmp'), npm_config_userconfig: join(root, 'local.npmrc'), npm_config_cache: join(root, 'npm-cache'), PUPPETEER_CACHE_DIR: join(root, 'browser'), HYPERFRAMES_NO_UPDATE_CHECK: '1', HYPERFRAMES_SKIP_SKILLS: '1', HYPERFRAMES_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', HYPERFRAMES_EXTRACT_CACHE_DIR: join(root, 'frames') }
 }
 async function freePort(): Promise<number> {
@@ -112,8 +112,8 @@ export class MediaWorkbench {
     return { ready, version, node: process.version, hint: this.engine === 'hyperframes' ? '首次下载官方 CLI；Windows 使用官方专用渲染浏览器，其他系统优先复用 Chrome。还需 PATH 中的 FFmpeg 和 FFprobe。可用 HYPERFRAMES_BROWSER_PATH 指定已有浏览器；下载代理沿用系统设置；浏览器下载受限时可先手动安装。' : '首次下载官方 CLI 与官方专用渲染浏览器（chrome-headless-shell）。可用 REMOTION_BROWSER_EXECUTABLE 指定本机浏览器。Remotion 使用官方许可证：https://www.remotion.dev/license' }
   }
   job(id: string): MediaJob { const job = this.jobs.get(mediaId(id)); if (!job) throw new MediaError('任务不存在或 DSH 已重启。工程仍保留，请检查成品后重新操作。', 'JOB_NOT_FOUND'); return structuredClone(job.view) }
-  private logLine(job: RunningJob, rawLine: string): void {
-    const line = clean(rawLine)
+  private logLine(job: RunningJob, rawLine: string, truncated = false): void {
+    const line = clean(rawLine, truncated)
     if (!line) return
     const normalize = (value: string) => value.replace(/^[◓◑◒◐]\s*/, '').replace(/[. ]+$/, '')
     if (normalize(line) === normalize(job.view.lines.at(-1) || '')) return
@@ -138,23 +138,65 @@ export class MediaWorkbench {
       const child = spawn(file, args, { cwd, env: { ...childEnv(this.store.root), ...environment }, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }); job.child = child
       const abort = () => this.stopChild(job); job.controller.signal.addEventListener('abort', abort, { once: true })
       const capturedStdout: string[] = []
+      let capturedChars = 0
+      let outputError: MediaError | undefined
+      const outputLimit = () => {
+        if (outputError) return
+        outputError = new MediaError('官方命令的协议输出超过捕获上限，任务已停止；工程已保留。', 'CLI_OUTPUT_LIMIT')
+        this.stopChild(job)
+      }
       const attachStream = (stream: NodeJS.ReadableStream | null, isStdout: boolean) => {
         if (!stream) return () => {}
         const decoder = new StringDecoder('utf8')
+        const capture = isStdout && options.captureStdout
+        const diagnosticLimit = 4 * 1024
         let pending = ''
-        const emit = (rawLine: string) => {
-          if (isStdout && options.captureStdout) capturedStdout.push(rawLine)
-          if (!rawLine.startsWith(BROWSER_PATH_MARKER)) this.logLine(job, rawLine)
+        let truncated = false
+        let skipLF = false
+        const append = (text: string) => {
+          if (!text) return
+          if (capture) {
+            const size = capturedChars + (capturedStdout.length ? 1 : 0) + pending.length + text.length
+            if (size > 256 * 1024) { pending = ''; outputLimit(); return }
+            pending += text
+          } else if (!truncated) {
+            const remaining = diagnosticLimit - pending.length
+            pending += text.slice(0, remaining)
+            if (text.length > remaining) truncated = true
+          }
         }
-        stream.on('data', (chunk: Buffer | string) => {
-          pending += typeof chunk === 'string' ? chunk : decoder.write(chunk)
-          const parts = pending.split(/\r\n|\n|\r/)
-          pending = parts.pop() ?? ''
-          for (const part of parts) emit(part)
-        })
+        const emit = () => {
+          if (outputError) return
+          if (capture) {
+            capturedChars += pending.length + (capturedStdout.length ? 1 : 0)
+            if (capturedChars > 256 * 1024) { pending = ''; outputLimit(); return }
+            capturedStdout.push(pending)
+          }
+          if (!pending.startsWith(BROWSER_PATH_MARKER)) {
+            this.logLine(job, pending.slice(0, diagnosticLimit), truncated || pending.length > diagnosticLimit)
+          }
+          pending = ''; truncated = false
+        }
+        const consume = (text: string) => {
+          if (!text || outputError) return
+          let start = skipLF && text.startsWith('\n') ? 1 : 0
+          skipLF = false
+          const endings = /\r\n|\n|\r/g
+          endings.lastIndex = start
+          let match: RegExpExecArray | null
+          while ((match = endings.exec(text))) {
+            append(text.slice(start, match.index))
+            emit()
+            if (outputError) return
+            start = endings.lastIndex
+            skipLF = match[0] === '\r' && start === text.length
+          }
+          append(text.slice(start))
+        }
+        stream.on('data', (chunk: Buffer | string) => consume(typeof chunk === 'string' ? chunk : decoder.write(chunk)))
         return () => {
-          pending += decoder.end()
-          if (pending) { emit(pending); pending = '' }
+          consume(decoder.end())
+          if (pending || truncated) emit()
         }
       }
       const flushStdout = attachStream(child.stdout, true)
@@ -167,6 +209,7 @@ export class MediaWorkbench {
       child.once('error', e => { finish(); reject(e) })
       child.once('close', code => {
         finish()
+        if (outputError) { reject(outputError); return }
         if (job.controller.signal.aborted) {
           const reason = job.abortReason
           if (reason === 'timeout') reject(new MediaError('任务执行超时，已自动停止；工程已保留。', 'JOB_TIMEOUT'))
@@ -249,7 +292,10 @@ export class MediaWorkbench {
               const out = (await this.run(job, process.execPath, [this.cli(), 'browser', 'path'], this.runtime, {}, { captureStdout: true })) ?? ''
               const candidate = out.split(/\r?\n/).map(s => s.trim()).filter(Boolean).at(-1) || job.view.lines.at(-1)?.trim() || ''
               available = await this.browserFile(candidate)
-            } catch { job.controller.signal.throwIfAborted() }
+            } catch (error) {
+              job.controller.signal.throwIfAborted()
+              if (error instanceof MediaError && error.code === 'CLI_OUTPUT_LIMIT') throw error
+            }
             if (!available || (process.platform === 'win32' && !/^chrome-headless-shell\.exe$/i.test(basename(available)))) {
               this.setStage(job, 'browser-download', '下载专用渲染浏览器；可取消后设置 HYPERFRAMES_BROWSER_PATH 使用本机浏览器')
               await this.run(job, process.execPath, [this.cli(), 'browser', 'ensure'], this.runtime)
