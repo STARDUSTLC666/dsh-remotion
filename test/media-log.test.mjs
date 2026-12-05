@@ -18,6 +18,9 @@ for (const [label, input, expected] of [
   ['query token', 'https://example.test/asset?access_token=' + canary + '&next=1', 'https://example.test/asset?access_token=[redacted]&next=1'],
   ['query API key', 'https://example.test/asset?API_KEY=' + canary + '#result', 'https://example.test/asset?API_KEY=[redacted]#result'],
   ['URL credentials', 'https://user:' + canary + '@registry.example/pkg', 'https://[redacted]@registry.example/pkg'],
+  ['URL token without a password', 'git clone https://' + canary + '@github.com/owner/repo.git', 'git clone https://[redacted]@github.com/owner/repo.git'],
+  ['URL username with an empty password', 'https://' + canary + ':@registry.example/pkg', 'https://[redacted]@registry.example/pkg'],
+  ['git+https dependency token', 'git+https://' + canary + '@github.com/owner/repo.git', 'git+https://[redacted]@github.com/owner/repo.git'],
 ]) {
   test('log redacts ' + label + ' without leaking the canary', () => {
     const output = cleanMediaLog(input)
@@ -57,6 +60,26 @@ for (const cutoff of [100,1590,1600,2000,4095,4096]) {
   assert.ok(output.length<=1600)
  })
 }
+for (const line of [
+  'git clone https://' + canary + '@github.com/owner/repo.git',
+  'npm error git+https://' + canary + '@github.com/owner/repo.git',
+  'GET https://' + canary + ':@registry.example.test/pkg',
+]) {
+  test('no prefix of a token-only URL shows the token: ' + line.split(canary)[0], () => {
+    const pieces = Array.from({ length: canary.length - 3 }, (_, i) => canary.slice(i, i + 4))
+    const leaks = output => pieces.some(piece => output.includes(piece))
+    assert.equal(leaks(cleanMediaLog(line)), false)
+    for (let cut = 0; cut <= line.length; cut++) {
+      const output = cleanMediaLog(line.slice(0, cut), true)
+      assert.equal(leaks(output), false, 'cut at ' + cut + ': ' + output)
+    }
+  })
+}
+test('URLs without userinfo keep their host, including an @ in the query', () => {
+  for (const url of ['https://registry.npmjs.org/pkg', 'http://localhost:8080', 'https://example.test/a?email=user@example.test', 'https://example.test?email=user@example.test']) {
+    assert.equal(cleanMediaLog(url), url)
+  }
+})
 test('display clamp marks a shortened diagnostic without altering ordinary host ports', () => {
  assert.match(cleanMediaLog('x'.repeat(2000)),/截断/)
  assert.equal(cleanMediaLog('x'.repeat(2000)).length,1600)
