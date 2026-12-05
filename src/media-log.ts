@@ -1,9 +1,9 @@
 /** Sanitize dependency diagnostics before exposing them through jobs and tools. */
 export function cleanMediaLog(text: string, truncated = false): string {
-  // A truncated authority may end before ':' or '@'; redact the ambiguous tail.
+  // Redact URL userinfo with or without a password (https://TOKEN@host). A truncated authority may end before ':' or '@'; redact the ambiguous tail.
   const line = text
     .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
-    .replace(truncated ? /(https?:\/\/)(?:[^\s/@]+:[^\s/@]*@|[^\s/?#@]*$)/gi : /(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(truncated ? /(https?:\/\/)(?:[^\s/@]+:[^\s/@]*@|[^\s/?#@:]+@|[^\s/?#@]*$)/gi : /(https?:\/\/)(?:[^\s/@]+:[^\s/@]*|[^\s/?#@:]+)@/gi, '$1[redacted]@')
     .replace(/([?&](?:key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|authorization)=)[^&#\s"'<>]*/gi, '$1[redacted]')
     .replace(/\b((?:(?:access[_-]?|refresh[_-]?)?token|password|authorization|(?:x-)?api[_-]?key)["']?\s*[:=]\s*)(?!\[redacted\])("(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|(?:Bearer|Basic)\s+[^\s,;}\]"'&]+|[^\s,;}\]"'&]+)/gi, (_match, prefix: string, value: string) => {
       const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
