@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.13.9 (2026-12-06)
+
+- 与 HyperFrames 同步共享媒体工作台：官方命令输出超长的一行时只保留开头部分，运行记录里标注「日志已截断」，不再把整行缓存在内存中。协议输出超过 256 Ki 字符时停止任务并保留工程。
+- 日志脱敏也覆盖被截断的凭据和只含 token 的链接（如 `https://TOKEN@github.com/...`）。宿主要求保持 `>=0.2.2-rc.1`。
+- Sync the shared workbench with HyperFrames: an over-long output line from an official command keeps only its beginning, marked as truncated in the run log, instead of being buffered whole in memory. Captured protocol output above 256 Ki characters stops the job and keeps the project.
+- Log redaction also covers truncated credentials and token-only URLs such as `https://TOKEN@github.com/...`. The host requirement is unchanged.
+
 ## 0.13.8 (2026-12-03)
 
 - 保留素材、工程 ZIP 和 MP4 的原有 GET 下载地址，JSON 操作改走独立的流式 POST 路由；升级时如已开着工作台，请刷新页面。
