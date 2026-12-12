@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.13.10 (2026-12-12)
+
+- 关闭本插件的自动检查时，同时取消排队与进行中的后台检查，忽略迟到结果。手动检查和其他插件不受影响；重启时保留完整的插件更新缓存并跳过损坏记录。
+- Cancel queued and in-flight background checks per plugin without interrupting manual checks or other plugins. Keep the complete update cache across restarts and skip malformed records.
+
 ## 0.13.9 (2026-12-06)
 
 - 与 HyperFrames 同步共享媒体工作台：官方命令输出超长的一行时只保留开头部分，运行记录里标注「日志已截断」，不再把整行缓存在内存中。协议输出超过 256 Ki 字符时停止任务并保留工程。
