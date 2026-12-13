@@ -47,11 +47,11 @@ For the web profile, replace `desktop` with `web`. Version 0.13.8 supports DSH `
 
 ## Start using it
 
-1. **Create or open a project**: Open Remotion in the sidebar to enter the **OP-DSH Director Console** (toggle to **Form** mode anytime in 1 click).
-2. **Direct & scrub scenes**: Pick `16:9`/`9:16`/`1:1`, templates, and 3–30s duration; edit full-body text for title/product templates or per-image captions for slideshows, then press `▶ Play` or scrub the Video / Caption / Pace tracks live.
-3. **Organize media**: Save the project, then upload images, audio, or muted video clips and adjust ordering in **Media**.
-4. **Prepare renderer & Studio**: Initialize the official renderer in **Environment** on first use, then open Studio preview to verify motion.
-5. **Export MP4 & keep backups**: Confirm the pre-export summary to render HD MP4 locally, play/download from the monitor, and keep editable source archives.
+1. Start with **Title card**, **Product card** or **Slideshow**. If you already have projects, choose **New video** or open a project to continue editing.
+2. Set the title, aspect ratio and duration (3–30 seconds). Edit the script in Director or switch to Form for numeric entry. The monitor previews the layout.
+3. Choose **Save and add media**. Allow two seconds per slide. Reordering images saves immediately. Captions stay on their original pages, so check each pairing. Your source files stay untouched.
+4. Prepare the renderer in **Environment** on first use. Save and open Studio to check animation, sound and background video. If the slides need more time, apply the suggested duration and save again.
+5. Stop Studio preview and review the export summary. The rendered MP4 opens in the player. Check the revision when editing later and download earlier files from **Exports**. The library supports search, sorting and archive recovery.
 
 ### Example prompt
 

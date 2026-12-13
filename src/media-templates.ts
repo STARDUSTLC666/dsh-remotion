@@ -31,14 +31,14 @@ export function validateFields(value: unknown): MediaFields {
   return { template: v.template as string, title: v.title.trim(), body: v.body.trim(), format: v.format, duration: v.duration }
 }
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
-export function projectSources(p: MediaProject, engine: MediaEngine): Record<string, string> {
-  const [width, height] = MEDIA_FORMATS[p.format]
-  const images = p.assets.filter(a => a.kind === 'image'), audio = p.assets.find(a => a.kind === 'audio'), video = p.assets.find(a => a.kind === 'video')
-  const count = p.template === 'slideshow' ? Math.max(images.length, 1) : 1
-  if (p.duration < count * 2) throw new MediaError(`轮播 ${count} 张图片至少需要 ${count * 2} 秒，请增加时长。`, 'SLIDESHOW_DURATION')
+// Self-contained so the client and both renderers calculate the same line breaks,
+// canvas dimensions and preflight errors. See scripts/build-client.mjs.
+export function mediaLayout(p: MediaFields, imageCount: number, size: [number, number]) {
+  const [width, height] = size
+  const count = p.template === 'slideshow' ? Math.max(imageCount, 1) : 1
   const dark = p.template === 'product', portrait = width <= height
-  const copyWidth = (width - (portrait ? 96 : 128)) * (!portrait && images.length ? .51 : 1)
-  const copyHeight = (height - (portrait ? 120 : 112)) * (portrait && images.length ? .55 : 1) - 36
+  const copyWidth = (width - (portrait ? 96 : 128)) * (!portrait && imageCount ? .51 : 1)
+  const copyHeight = (height - (portrait ? 120 : 112)) * (portrait && imageCount ? .55 : 1) - 36
   // Conservatively fit full-width CJK characters and explicit newlines in the safe area.
   const linesAt = (text: string, size: number) => text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil([...line].length / Math.max(1, Math.floor(copyWidth / size)))), 0)
   let titleSize = Math.round((portrait ? 52 : 68) * (p.title.length > 40 ? .72 : p.title.length > 24 ? .85 : 1))
@@ -46,8 +46,18 @@ export function projectSources(p: MediaProject, engine: MediaEngine): Record<str
   const bodies = count > 1 ? p.body.split('\n').slice(0, count) : [p.body]
   const fits = () => 42 + linesAt(p.title, titleSize) * titleSize * 1.15 + 22 + Math.max(...bodies.map(body => linesAt(body, bodySize) * bodySize * 1.6)) <= copyHeight
   while (!fits() && (bodySize > 16 || titleSize > 28)) { if (bodySize > 16) bodySize--; else titleSize-- }
-  if (!fits()) throw new MediaError('文字超过此画幅的可读空间。请缩短正文或分成轮播页后再导出。', 'TEXT_OVERFLOW')
-  if (count > 1 && p.body.split('\n').length > count) throw new MediaError('正文行数多于轮播图片数，请增加图片或合并文字。', 'SLIDESHOW_LINES')
+  const problem = p.duration < count * 2 ? 'SLIDESHOW_DURATION'
+    : count > 1 && p.body.split('\n').length > count ? 'SLIDESHOW_LINES'
+    : !fits() ? 'TEXT_OVERFLOW' : ''
+  return { width, height, titleSize, bodySize, count, dark, portrait, problem }
+}
+
+export function projectSources(p: MediaProject, engine: MediaEngine): Record<string, string> {
+  const images = p.assets.filter(a => a.kind === 'image'), audio = p.assets.find(a => a.kind === 'audio'), video = p.assets.find(a => a.kind === 'video')
+  const { width, height, titleSize, bodySize, count, dark, portrait, problem } = mediaLayout(p, images.length, MEDIA_FORMATS[p.format])
+  if (problem === 'SLIDESHOW_DURATION') throw new MediaError(`轮播 ${count} 张图片至少需要 ${count * 2} 秒，请增加时长。`, problem)
+  if (problem === 'SLIDESHOW_LINES') throw new MediaError('正文行数多于轮播图片数，请增加图片或合并文字。', problem)
+  if (problem === 'TEXT_OVERFLOW') throw new MediaError('文字超过此画幅的可读空间。请缩短正文或分成轮播页后再导出。', problem)
   const css = `*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif} #root{position:relative;width:${width}px;height:${height}px;overflow:hidden;background:${dark ? '#142D39' : '#FFF8ED'};color:${dark ? '#FFF8ED' : '#142D39'}} .scene{position:absolute;inset:0;padding:${portrait ? '60px 48px' : '56px 64px'};display:flex;${portrait ? 'flex-direction:column;' : ''}align-items:center;justify-content:center;gap:36px} .copy{flex:1;min-width:0;width:100%} .eyebrow{color:#F26445;font-size:18px;letter-spacing:4px;font-weight:700;margin-bottom:18px} h1{font-size:${titleSize}px;line-height:1.15;margin:0;overflow-wrap:anywhere} p{font-size:${bodySize}px;line-height:1.6;margin:22px 0 0;white-space:pre-line;overflow-wrap:anywhere} .visual{${portrait ? 'height:40%;width:100%;' : 'width:45%;height:80%;'}flex-shrink:0;object-fit:contain;border-radius:18px} .accent{position:absolute;left:0;top:0;width:14px;height:100%;background:#F26445} .page{position:absolute;right:40px;bottom:22px;font-size:18px;opacity:.65}`
   const design = `# Design\nOriginal DSH managed templates.\n\nPaper #FFF8ED; ink #142D39; coral #F26445; mint #79CDB4. Local system fonts with Chinese glyph fallback. Safe margins, wrapped text, deterministic entrances. No remote fonts, random or infinite animation.\n`
   const info = { ...p, width, height, fps: 24, titleSize, bodySize, dark, portrait }

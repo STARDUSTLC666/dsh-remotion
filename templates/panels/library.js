@@ -1,3 +1,29 @@
+function MediaStart({ engine, templates, lang, t, busy, onSelect }) {
+  const captions = {
+    title: t('一句标题和一段正文，适合片头或通知。', 'Open with a headline and a short message.'),
+    product: t('深色背景配主图，突出一个产品亮点。', 'Spotlight a product photo on a dark canvas.'),
+    slideshow: t('每张图片一页，按顺序配上文字。', 'Pair a sequence of images with captions.'),
+  };
+  return h('section', { className: 'media-start', 'data-tour': 'media-projects' },
+    h('div', { className: 'media-start-kicker' }, engine === 'hyperframes' ? 'HTML + GSAP' : 'React · Remotion'),
+    h('h2', null, t('选择视频模板', 'Choose a video template')),
+    h('p', { className: 'w-muted' }, t('选好模板后填写标题，保存后即可添加素材。随时可以更换模板。', 'Give your video a title, save it and add media. You can switch templates at any time.')),
+    h('div', { className: 'media-templates' }, templates.map(template =>
+      h('button', {
+        type: 'button', key: template.id, disabled: busy, className: 'media-starter',
+        'aria-label': template[lang === 'en' ? 'en' : 'zh'],
+        'data-template-start': template.id, onClick: () => onSelect(template.id),
+      },
+        h('span', { className: 'media-cover', 'aria-hidden': 'true' },
+          h('span', null, h('small', null, template.id.toUpperCase()),
+            h('b', null, template.id === 'product' ? t('微光台灯', 'Glow lamp') : template.id === 'slideshow' ? t('城市漫游', 'City walks') : t('周末放映', 'Movie night'))),
+          template.id !== 'title' ? h('i') : null,
+          h('em', null, template.id === 'slideshow' ? '1 / 3' : '1 / 1')),
+        h('span', { className: 'media-starter-text' },
+          h('strong', null, template[lang === 'en' ? 'en' : 'zh'], h('span', { 'aria-hidden': 'true' }, ' ↗')),
+          h('span', null, captions[template.id]))))));
+}
+
 // Per-view preferences stay in this plugin instance; user files are never changed.
 const projectLibraryPreferences = new Map();
 function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText, updatedAt, renderItem, t, searchHint }) {

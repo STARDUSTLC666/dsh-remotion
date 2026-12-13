@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.14.0 (2026-12-13)
+
+- 工程库首次打开可直接选择标题卡、产品介绍或图文轮播。导演台按导出的图文布局显示分镜，脚本默认展开，支持保存后直接添加素材。
+- 素材页显示轮播图对应的字幕。预览和导出前检查图片时长、字幕行数和文字空间，时长不足时可一键调整。导出后自动切到实际 MP4，继续编辑时标明旧成片的修订号。
+- 归档列表常显恢复按钮。恢复后可继续编辑，返回时回到当前工程。
+- Restore is always visible in Archived. A restored project opens for editing and returns to the active library.
+- Start from a visual template, edit captions alongside the layout preview and save directly into the media view. The editor and exporter share text fitting and canvas settings.
+- Review captions next to each photo. Studio and export now check slide duration, caption count and text fit in advance. Adjust short durations in one click. New exports open in the player and older renders show their revision.
+
 ## 0.13.10 (2026-12-12)
 
 - 关闭本插件的自动检查时，同时取消排队与进行中的后台检查，忽略迟到结果。手动检查和其他插件不受影响；重启时保留完整的插件更新缓存并跳过损坏记录。

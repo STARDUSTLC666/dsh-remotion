@@ -54,4 +54,14 @@ export declare const MEDIA_TEMPLATES: readonly [{
 }];
 export declare const MEDIA_FORMATS: Record<string, [number, number]>;
 export declare function validateFields(value: unknown): MediaFields;
+export declare function mediaLayout(p: MediaFields, imageCount: number, size: [number, number]): {
+    width: number;
+    height: number;
+    titleSize: number;
+    bodySize: number;
+    count: number;
+    dark: boolean;
+    portrait: boolean;
+    problem: string;
+};
 export declare function projectSources(p: MediaProject, engine: MediaEngine): Record<string, string>;

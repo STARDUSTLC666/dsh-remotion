@@ -1,3 +1,4 @@
+import { mediaLayout, MEDIA_FORMATS } from '../lib/media-templates.js'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,6 +49,7 @@ const marker = client.includes('const W = createWorkbenchUI(React, require);')
   ? 'const W = createWorkbenchUI(React, require);'
   : 'const W = createWorkbenchUI(React);'
 if (!client.includes(marker)) throw new Error('Workbench source marker missing')
-client = client.replace(marker, () => marker + '\n' + parts)
+const layout = normalize(mediaLayout.toString()) + '\nconst MEDIA_FORMATS = ' + JSON.stringify(MEDIA_FORMATS) + ';'
+client = client.replace(marker, () => [marker, layout, parts].join('\n'))
 mkdirSync(join(root, 'lib'), { recursive: true })
 writeFileSync(join(root, 'lib/client.js'), '// Generated from templates/client.js, templates/panels/ and templates/workbench-ui.js. Edit the sources.\n(function () {\n' + kit + '\n' + client + '\n})();\n')

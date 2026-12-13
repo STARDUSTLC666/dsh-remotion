@@ -82,3 +82,60 @@ test('director monitor, timeline, script count and editing preserve the one-scen
   all.find(node => node.props['aria-label'] === 'Next scene').props.onClick()
   assert.equal(env.states[0], 0)
 })
+
+test('monitor and export agree about page count, aspect ratio, text fit and unavailable actions', async () => {
+  const { mediaLayout, MEDIA_FORMATS } = await import('../lib/media-templates.js')
+  for (const engine of ['remotion', 'hyperframes']) {
+    for (const format of Object.keys(MEDIA_FORMATS)) {
+      const assets = [image('a'), image('b')]
+      const p = project({ format, template: 'slideshow', assets, duration: 4 })
+      const layout = mediaLayout(p, assets.length, MEDIA_FORMATS[format])
+      assert.equal(layout.problem, '')
+      assert.equal(layout.count, director().build(p, p, t).scenes.length)
+      const output = projectSources(p, engine)
+      assert.ok(Object.keys(output).length > 3)
+      for (const [changes, expected] of [[{duration: 3}, 'SLIDESHOW_DURATION'], [{body:'A\nB\nC'}, 'SLIDESHOW_LINES'], [{body:'test\n'.repeat(60),template:'title'},'TEXT_OVERFLOW']]) {
+        const bad = { ...p, ...changes }
+        assert.equal(mediaLayout(bad, assets.length, MEDIA_FORMATS[format]).problem, expected)
+        assert.throws(() => projectSources(bad, engine), { code: expected })
+        const tree = director().render({ fields: bad, project: bad, layout, durationValid: true, templates: [], lang: 'en', ready: true, slideshowWarning: expected, t })
+        const blocked = nodes(tree).filter(item => ['Start Studio preview','Export MP4'].includes(text(item)) && item.type === 'Button')
+        assert.equal(blocked.length, 2)
+        assert.ok(blocked.every(item => item.props.disabled))
+      }
+    }
+  }
+})
+
+test('template selection does not write a project and active tools do not mark the edit dirty', () => {
+  const library = readFileSync(new URL('../templates/panels/library.js', import.meta.url), 'utf8')
+  const env = director(), picked = [], dirty = []
+  const render = runInNewContext(library + '\nMediaStart', {
+    h: (type, props, ...children) => ({type, props: props || {}, children: children.flat(Infinity)})
+  })
+  const templates = ['title','product','slideshow'].map(id => ({id, en:id}))
+  const tree = render({engine:'remotion',templates,t,lang:'en',onSelect:id=>picked.push(id)})
+  for (const b of nodes(tree).filter(n => n.props['data-template-start'])) b.props.onClick()
+  assert.deepEqual(picked, templates.map(t=>t.id))
+  const p=project(), model=env.render({fields:p,project:p,engine:'remotion',templates,lang:'en',durationValid:true,ready:true,t,setDirty:v=>dirty.push(v)})
+  const keys=nodes(model).filter(n=>['media-tpl-pill','media-mech-key'].includes(n.props.className) && n.props['aria-pressed'])
+  assert.equal(keys.length,2)
+  keys.forEach(k=>k.props.onClick())
+  assert.deepEqual(dirty,[])
+  assert.doesNotMatch(text(model),/120 BPM/)
+})
+
+test('timeline keyboard commands reach both ends and pause the layout preview', () => {
+  const p = project({ template: 'slideshow', assets: [image('a'), image('b')] })
+  const env = director()
+  const draw = () => nodes(env.render({ fields: p, project: p, templates: [], t, durationValid:true }))
+  let count = 0
+  for (const [key, expected, label] of [['End',8,'Second line'], ['ArrowDown',7.5,'Second line'], ['Home',0,'First line'], ['ArrowUp',0.5,'First line']]) {
+    env.states[1] = true
+    draw().find(n => n.props.role === 'slider').props.onKeyDown({ key, preventDefault(){count++} })
+    assert.equal(env.states[0], expected)
+    assert.equal(env.states[1], false)
+    assert.ok(draw().find(n => n.props.role === 'slider').props['aria-valuetext'].includes(label))
+  }
+  assert.equal(count, 4)
+})

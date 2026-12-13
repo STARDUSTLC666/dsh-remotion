@@ -170,7 +170,7 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     setProject(saved);
                     syncFields(fieldsOf(saved));
                 }
-                setJob(previous => data.jobs.find(row => row.id === previous?.id) || data.jobs.filter(row => row.state === 'running').at(-1) || data.jobs.at(-1) || null);
+                setJob(previous => data.jobs.find(row => row.state === 'running') || data.jobs.find(row => row.id === previous?.id) || null);
             }
             useEffect(() => { refresh().catch(e => setError(e)); }, []);
             useEffect(() => {
@@ -250,7 +250,7 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
             async function open(id) {
                 try {
                     const next = await api({ action: 'get', id });
-                    setProject(next); syncFields(fieldsOf(next)); setCreating(false); setDirty(false); setConflict(false); setPending(null); setArchiveReview(false);
+                    setLibraryTab('projects'); setEditorTab('content'); setProject(next); syncFields(fieldsOf(next)); setCreating(false); setDirty(false); setConflict(false); setPending(null); setArchiveReview(false);
                 } catch (e) {
                     if (e?.status === 404 || e?.code === 'PROJECT_NOT_FOUND') {
                         await refresh().catch(() => {});
@@ -259,14 +259,18 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     throw e;
                 }
             }
+            function beginProject(template = 'title') {
+                setProject(null);
+                syncFields({ ...empty(), template });
+                setCreating(true); setEditorTab('content');
+                setDirty(false); setConflict(false); setPending(null); setNotice(''); setError('');
+            }
             function navigate(target) { if (dirty) {
                 setPending(target);
                 return;
             } perform(() => move(target)); }
             async function move(target) { if (target === 'new') {
-                setProject(null);
-                syncFields(empty());
-                setCreating(true);setEditorTab('content');
+                beginProject();
             }
             else if (target === 'list') {
                 setProject(null);
@@ -275,7 +279,7 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
             }
             else
                 await open(target); setDirty(false); setPending(null); }
-            async function save() { const next = await api(project ? { action: 'update', id: project.id, revision: project.revision, fields } : { action: 'create', fields }); setProject(next); syncFields(fieldsOf(next)); setCreating(false); setDirty(false); setConflict(false); setNotice(t('工程已保存。', 'Project saved.')); await refresh(); return next; }
+            async function save() { const next = await api(project ? { action: 'update', id: project.id, revision: project.revision, fields } : { action: 'create', fields }); setLibraryTab('projects'); setProject(next); syncFields(fieldsOf(next)); setCreating(false); setDirty(false); setConflict(false); setNotice(t('工程已保存。', 'Project saved.')); await refresh(); return next; }
             async function upload(event) {
                 const file = event.target.files?.[0];
                 if (!file)
@@ -305,7 +309,8 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 });
                 event.target.value = '';
             }
-            async function start(action) { await perform(async () => { if (action !== 'prepare' && dirty)
+            async function start(action) { await perform(async () => { if (action !== 'prepare' && preflight) throw new Error(preflight);
+                if (action !== 'prepare' && dirty)
                 throw new Error(t('请先保存修改。', 'Save changes first.')); setJob(await api({ action, id: project?.id, revision: project?.revision })); }); }
             async function archiveProject(target = project) {
                 if (!target) return;
@@ -327,7 +332,7 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     setDirty(false);
                 }
                 await refresh();
-                setNotice(t('工程已归档，素材和成品均保留，可在下方恢复。', 'Project archived. Media and output are preserved; restore it below.'));
+                setNotice(t('工程已归档。可在「已归档」恢复工程、素材和成品。', 'Project archived. Restore the project and its media in Archived.'));
             }
             async function trashProject(target = trashTarget) {
                 if (!target?.project) return;
@@ -380,15 +385,32 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 : !durationValid ? t('时长需在 3–30 整秒之间。', 'Set a duration between 3 and 30 whole seconds.')
                 : project && !dirty ? t('没有需要保存的修改。', 'There is nothing to save yet.') : null;
             const imageCount = project ? project.assets.filter(a => a.kind === 'image').length : 0;
-            const slideshowCount = fields.template === 'slideshow' ? Math.max(imageCount, 1) : 1;
-            const slideshowWarning = fields.template === 'slideshow' && imageCount > 0
-                ? (durationValid && fields.duration < slideshowCount * 2
-                    ? t(`轮播 ${slideshowCount} 张图片至少需要 ${slideshowCount * 2} 秒，导出前请增加时长。`, `Slideshow with ${slideshowCount} images requires at least ${slideshowCount * 2} seconds before exporting.`)
-                    : slideshowCount > 1 && fields.body.split('\n').length > slideshowCount
-                        ? t(`正文行数超过当前 ${slideshowCount} 张图片，导出前请合并文字或补充图片。`, `Body lines exceed the ${slideshowCount} slideshow images. Merge lines or add images before exporting.`)
-                        : '')
-                : '';
-            const exportHint=!environment?.ready?t('先在“环境”页准备渲染工具，再导出。','Prepare the renderer in Environment before exporting.'):dirty?t('先保存修改；导出使用已保存的修订。','Save your changes first; exports use the saved revision.'):t('先检查导出内容，再开始渲染。','Review the export summary before rendering.');
+            const layout = mediaLayout({ ...fields, title: fields.title.trim(), body: fields.body.trim() }, imageCount, MEDIA_FORMATS[fields.format]);
+            const minDuration = layout.count * 2;
+            const preflight = {
+                SLIDESHOW_DURATION: minDuration > 30
+                    ? t('轮播最多支持 15 张图片。请移除多余的图片副本。', 'Use at most 15 images in a slideshow. Remove the extra copies.')
+                    : t('轮播 ' + imageCount + ' 张图片至少需要 ' + minDuration + ' 秒。', 'A slideshow of ' + imageCount + ' images needs at least ' + minDuration + ' seconds.'),
+                SLIDESHOW_LINES: t('正文超过 ' + imageCount + ' 行。请合并文字或添加图片。', 'More than ' + imageCount + ' lines. Combine captions or add images.'),
+                TEXT_OVERFLOW: t('当前画幅放不下全部文字，请缩短文案或调整画幅。', 'The text does not fit. Shorten it or change the aspect ratio.'),
+            }[layout.problem] || '';
+            const slideshowWarning = preflight ? h(React.Fragment, null, preflight,
+                layout.problem === 'SLIDESHOW_DURATION' && minDuration <= 30 ? h(W.Button, {
+                    disabled: running, size: 'sm', onClick: () => {
+                        setFields({ ...fields, duration: minDuration });
+                        setDurationText(String(minDuration)); setDurationTouched(false); setDirty(true);
+                    }
+                }, t('调整到 ' + minDuration + ' 秒', 'Set to ' + minDuration + ' seconds')) : null) : null;
+            const exportHint = preflight || (!environment?.ready
+                ? t('请先在「环境」中准备渲染工具。', 'Prepare the renderer in Environment first.')
+                : dirty ? t('请先保存修改。', 'Save your changes first.')
+                : t('先检查导出内容，再开始渲染。', 'Review the export summary before rendering.'));
+            const openAssets = () => {
+                if (project && !dirty) { setEditorTab('assets'); return; }
+                if (canSave && !conflict) perform(async () => { await save(); setEditorTab('assets'); });
+            };
+            const assetsAction = { onClick: openAssets, disabled: running || conflict || !canSave, title: saveHint || undefined };
+            const assetsLabel = !project || dirty ? t('保存并添加素材', 'Save and add media') : t('素材', 'Media') + ' (' + project.assets.length + ')';
             const studioIcon = engine === 'hyperframes' ? 'layers' : 'play';
             const tourStorageKey = 'dsh-' + engine + '.tour.v1';
             async function copyTourPrompt(text) {
@@ -423,8 +445,8 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     selector: project || creating ? '[data-tour="media-mode"]' : '[data-tour="media-create"]',
                     fallback: '.w-header-actions',
                     side: 'bottom',
-                    title: t('新建视频工程 · 导演台 / 表单一键切换', 'New video project · Director / Form toggle'),
-                    desc: t('点击顶栏「新建视频」或打开工程，默认进入 OP-DSH 实体导演台（可随时切回「表单」模式），也可复制下方指令让助手自动编排分镜。', 'Click New video or open a project to launch the OP-DSH Director Console by default (toggle to Form anytime), or copy the prompt below into chat.'),
+                    title: t('从模板开始', 'Start with a template'),
+                    desc: t('选一个模板，填写标题和正文。点「保存并添加素材」可继续上传图片和配乐。也可以复制下方指令。', 'Pick a template, enter a title and write the text. Save and add media to bring in images or music.'),
                     prompt: t('帮我制作一段 30 秒的产品亮点展示动画视频，配置好镜头节奏并准备导出 MP4', 'Create a 30-second product highlight motion video with clean scene pacing ready for MP4 export'),
                     promptLabel: t('复制视频生成指令', 'Copy video prompt'),
                 },
@@ -433,32 +455,32 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     selector: '[data-tour="media-preview"]',
                     fallback: '[data-tour="media-tab-preview"], [data-tour="media-tab-projects"], .w-empty',
                     side: 'bottom',
-                    title: t('凹陷实时监看台与 24-LED 渲染矩阵', 'Live Stage Monitor & 24-LED Render Matrix'),
-                    desc: t('暗色监看屏按 16:9 / 9:16 / 1:1 实时渲染当前分镜、标题与时间码（TC），点击 24 点 LED 矩阵即可快速定位帧位，导出后还可切至成片 MP4 回放。', 'The recessed dark-bezel stage previews live scenes, title, and timecode (TC) in 16:9 / 9:16 / 1:1. Click any LED in the 24-LED Render Matrix to jump frames, or switch to exported MP4 playback.'),
+                    title: t('检查构图和字幕', 'Check framing and captions'),
+                    desc: t('切换横屏、竖屏或方形画幅，查看文字和图片的位置。点时间矩阵可以跳转，音视频和动效请在 Studio 核对。', 'Switch formats to check text and images. Jump using the time grid. Use Studio for motion and sound.'),
                 },
                 {
                     id: 'timeline',
                     selector: '[data-tour="media-timeline"]',
                     fallback: '[data-tour="media-projects"], .w-tabs',
                     side: 'top',
-                    title: t('朱红播放键与多轨指针擦洗时间线', 'Vermilion Play Key & Scrubbable Multi-Track Timeline'),
-                    desc: t('按下朱红「▶ 播放」键顺滑推进时间线，或直接按住拖动指针擦洗「画面轨 / 字幕轨 / 节奏轨」，实时联动上方监看画面。', 'Press the vermilion ▶ Play key to advance playback smoothly, or drag the orange playhead across Video, Caption, and Pace tracks to scrub live.'),
+                    title: t('播放和切换分镜', 'Play or step through scenes'),
+                    desc: t('拖动时间线或按左右方向键定位。图文轮播中，上一镜和下一镜可逐页核对图片与字幕。', 'Drag the playhead or use the arrow keys. Step through a slideshow to check each image and caption.'),
                 },
                 {
                     id: 'inspector',
                     selector: project || creating ? '[data-tour="media-inspector"]' : '.dsh-style-switcher',
                     fallback: '.w-tabs',
                     side: project || creating ? 'left' : 'bottom',
-                    title: t('实体参数条、分镜脚本与 13 风格 / 8 字体', 'Tactile Parameter Strip, Script & 13 Styles / 8 Fonts'),
-                    desc: t('在右侧机械键区一键切换画幅比例、视觉模板、3–30s 时长滑杆与内联分镜脚本；顶栏可切换 13 套明亮风格与 8 套双层字体。', 'Use the right tactile strip for mechanical aspect keys, template pills, 3–30s duration slider, and inline script editing; switch 13 bright styles & 8 fonts in the header.'),
+                    title: t('调整时长和画幅', 'Adjust duration and format'),
+                    desc: t('每张轮播图片至少显示两秒。可按提示延长时长，再保存工程。顶栏可以切换风格和字体。', 'Allow at least two seconds per slide. Apply a suggested duration and save. Change the UI style and font in the header.'),
                 },
                 {
                     id: 'export',
                     selector: '[data-tour="media-export"]',
                     fallback: '[role="tab"][data-tab-id="environment"], .w-header-actions',
                     side: 'bottom',
-                    title: t('Studio 预览与本地渲染导出高清 MP4', 'Official Studio Preview & Local HD MP4 Export'),
-                    desc: t('首次导出前在「环境」页一键准备本地渲染工具，启动官方 Studio 核对效果后，即可核对修订摘要并在本地渲染下载高清 MP4。', 'Prepare the local renderer once in Environment, verify motion in official Studio, review the revision summary, and export HD MP4 files locally.'),
+                    title: t('预览与导出', 'Preview and export'),
+                    desc: t('首次使用请在「环境」准备工具。保存工程，启动 Studio 核对效果，停止预览后再导出 MP4。导出记录会保留旧版成片。', 'Prepare the renderer in Environment and save your project. Check it in Studio, stop preview and export MP4. Older versions stay in Exports.'),
                 },
             ];
             const activeViewTab = project || creating ? editorTab : libraryTab;
@@ -475,48 +497,53 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 : null;
             const mediaClientCss = css + '\n' + MEDIA_WORKBENCH_CSS;
             if(!environment) return h(W.Page,{workbench,lang,icon:studioIcon,tourSteps:mediaTourSteps,tourStorageKey,onTourCopyPrompt:copyTourPrompt,title,subtitle:t('编辑视频工程，预览并导出 MP4。','Edit video projects, preview and export MP4.'),className:'dmw media-workbench','aria-busy':busy?'true':undefined},h(W.Styles,{id:'dsh-media-workbench-styles',cssText:mediaClientCss}),error?h(W.Empty,{title:t('暂时无法读取工程','Projects are unavailable'),action:h(W.Button,{icon:'refresh','aria-busy':busy?'true':undefined,disabled:busy,onClick:()=>perform(refresh)},t('重新读取项目','Reload projects'))},mediaError(error,lang==='en')):h('div',{className:'media-loading-skeleton'},h(W.Skeleton,{variant:'card',label:t('正在读取工程与渲染环境…','Loading projects and render environment…')}),h(W.Skeleton,{variant:'row'}),h(W.Skeleton,{variant:'row'}),h(W.Skeleton,{variant:'row'})));
-            return h(W.Page,{workbench,lang,icon:studioIcon,headerMeta,tabs:headerTabsConfig,tourSteps:mediaTourSteps,tourStorageKey,onTourCopyPrompt:copyTourPrompt,title,subtitle:t('编辑视频工程，预览并导出 MP4。','Edit video projects, preview and export MP4.'),className:'dmw media-workbench','aria-busy':running?'true':undefined,actions:h(React.Fragment,null,
+            return h(W.Page,{workbench,lang,icon:studioIcon,headerMeta,tabs:headerTabsConfig,tourSteps:mediaTourSteps,tourStorageKey,onTourCopyPrompt:copyTourPrompt,title,subtitle:t('编辑视频工程，预览并导出 MP4。','Edit video projects, preview and export MP4.'),className:'dmw media-workbench','aria-busy':running?'true':undefined,actions:h('div',{className:'media-doc-actions'},
  project || creating ? h(W.Button,{icon:'left','data-tour':'media-create',disabled:running,title:t('返回项目','Back to projects'),onClick:()=>navigate('list')},t('返回项目','Back')) : h(W.Button,{icon:'plus','data-tour':'media-create',variant:'primary',disabled:running,onClick:()=>navigate('new')},t('新建视频','New video')),
  project || creating ? h(W.Button,{variant:'primary',icon:'check',disabled:running || !canSave || !!project && !dirty,title:saveHint || t('保存工程','Save project'),onClick:()=>perform(save)},t('保存工程','Save')) : h(W.IconButton,{icon:'refresh',label:t('刷新项目','Refresh projects'),'aria-busy':busy?'true':undefined,disabled:running,onClick:()=>perform(refresh)}),
- project ? h(W.Button,{icon:'download','data-tour':'media-export',disabled:running || dirty || !environment.ready,title:exportHint,onClick:()=>setExportReview(true)},t('导出 MP4','Export MP4')) : null)},
+ project ? h(W.Button,{icon:'download','data-tour':'media-export',disabled:running || dirty || !environment.ready || !!preflight,title:exportHint,onClick:()=>setExportReview(true)},t('导出 MP4','Export MP4')) : null)},
  h(W.Styles,{id:'dsh-media-workbench-styles',cssText:mediaClientCss}),h(W.Status,{tone:'error'},conflict ? t('工程已在别处更新，当前输入尚未保存。先复制需要的修改，再重新载入最新修订。', 'The project changed elsewhere and your input is not saved yet. Copy what you need, then reload the latest revision.') : error && mediaError(error,lang==='en')),h(W.Status,{tone:'success'},notice),corruptedCount > 0 ? h(W.Status,{tone:'warn'},t(`发现 ${corruptedCount} 个损坏工程目录（原文件已保留），其余工程不受影响。`, `Found ${corruptedCount} damaged project folder(s) (original files preserved). Other projects remain available.`),' ',h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy || activeJob,onClick:()=>{setError('');setCorruptedDialog(true);}},t('查看并移入回收站清理','Inspect & move to Recycle Bin'))) : null,conflict && project ? h('div',{className:'w-toolbar'},h(W.Button,{icon:'refresh',disabled:running,onClick:()=>setPending(project.id)},t('重新载入最新版本（放弃我的输入）','Reload the latest version (discard my input)')),h(W.Button,{variant:'ghost',disabled:running,onClick:()=>setConflict(false)},t('保留我的输入，稍后处理','Keep my input for now'))) : null,
- (project || creating) && !environment.ready ? h(W.Status,null,t('首次导出前需要准备本地渲染环境；内容可以先编辑和保存。','Prepare the local renderer before your first export. You can edit and save content now.'),' ',h(W.Button,{variant:'ghost',icon:'right',onClick:()=>setEditorTab('environment')},t('查看环境','View environment'))) : null,
- job ? h('div',{className:'media-job','data-dsh-card':'',role:job.state==='failed'?'alert':'status','data-state':job.state,'aria-live':job.state==='failed'?'assertive':'polite'},h('strong',null,t('任务状态：','Job status: ')+stage),job.state==='running'?h('span',{className:'w-muted'},t('步骤 '+(jobStep.index+1)+' / '+jobStep.total,'Step '+(jobStep.index+1)+' / '+jobStep.total)):null,
+ (project || creating) && !environment.ready && editorTab !== 'environment' && !activeJob ? h(W.Status,null,t('可先编辑，预览和导出前需准备环境。','Set up the renderer before Studio preview or export.'),' ',h(W.Button,{variant:'ghost',icon:'right',onClick:()=>setEditorTab('environment')},t('查看环境','View environment'))) : null,
+ job && (activeJob || (job.kind === 'prepare' ? activeViewTab === 'environment' : job.projectId === project?.id)) ? h('div',{className:'media-job','data-dsh-card':'',role:job.state==='failed'?'alert':'status','data-state':job.state,'aria-live':job.state==='failed'?'assertive':'polite'},h('strong',null,t('任务状态：','Job status: ')+stage),job.state==='running'?h('span',{className:'w-muted'},t('步骤 '+(jobStep.index+1)+' / '+jobStep.total,'Step '+(jobStep.index+1)+' / '+jobStep.total)):null,
  job.state==='running'?h('div',{className:'dsh-progress media-job-progress',role:'progressbar','aria-valuemin':0,'aria-valuemax':jobStep.total,'aria-valuenow':jobStep.index+1,'aria-label':t('任务步骤进度','Job step progress')},h('div',{className:'dsh-progress-bar',style:{'--dsh-progress-value':Math.round(((jobStep.index+1)/jobStep.total)*100)+'%'}})):null,
  job.url?h('a',{className:'w-button',href:job.url,target:'_blank',rel:'noopener noreferrer'},h(W.Icon,{name:'external',size:16}),t('打开官方 Studio 预览','Open official Studio preview')):null,
  job.state==='running'?h(W.Button,{icon:'close',disabled:busy,onClick:()=>perform(async()=>{await api({action:'cancel',job:job.id});setNotice(t('已请求停止；正在关闭本次任务。','Stopping this job.'));})},job.kind==='preview'?t('停止预览，返回编辑','Stop preview and return to editing'):t('取消任务','Cancel job')):null,
- job.state==='failed'?h(W.Button,{variant:'primary',icon:'refresh',disabled:running || dirty || job.kind!=='prepare' && !project,title:dirty?t('先保存修改，再用同一修订重试。','Save your changes before retrying the same revision.'):job.kind!=='prepare' && !project?t('先在工程库打开工程，再重试本次任务。','Open the project from the list before retrying this task.'):t('重试失败的官方任务；工程已保留。','Retry the failed official task; your project is preserved.'),onClick:()=>start(job.kind==='prepare'?'prepare':job.kind)},t('重试本次任务','Retry this task')):null,
+ job.state==='failed'?h(W.Button,{variant:'primary',icon:'refresh',disabled:running || job.kind!=='prepare' && (dirty || !project || !!preflight || job.projectId!==project.id),title:dirty?t('先保存修改，再用同一修订重试。','Save your changes before retrying the same revision.'):job.kind!=='prepare' && !project?t('先在工程库打开工程，再重试本次任务。','Open the project from the list before retrying this task.'):t('重试失败的官方任务；工程已保留。','Retry the failed official task; your project is preserved.'),onClick:()=>start(job.kind==='prepare'?'prepare':job.kind)},t('重试本次任务','Retry this task')):null,
  h('details',null,h('summary',null,t('查看运行记录','Show job log')),h('pre',null,job.lines.join('\n')))) : null,
  h('div',{key:(project||creating?'ed:':'lib:')+activeViewTab,className:'w-tab-panel dsh-tab-panel','data-dsh-tab-panel':'',role:'tabpanel'},
- !project && !creating ? libraryTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : libraryTab === 'archives' ? archived.length ? h('section',{className:'media-project-list'},h('div', { className: 'bar', style: { justifyContent: 'space-between' } }, h('p', { className: 'muted', style: { margin: 0 } }, t('归档保留素材与成品，不占当前 30 个工程名额。恢复后可以继续编辑。', 'Archives retain media and output, freeing an active project slot. Restore to edit again.')), h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => { setError(''); setClearArchivedDialog(true); } }, t('清空已归档（全部移入回收站）', 'Clear archived (Recycle Bin)'))),
-h(ProjectLibrary,{items:archived,scope:'archives',language:lang,t,searchHint:t('搜索归档工程','Search archived projects'),searchText:p=>[p.title,p.body,p.template].join(' '),updatedAt:p=>p.updated,renderItem:p=>h('div', { className: 'bar dsh-row', 'data-dsh-row': '', 'data-dsh-card': '', key: p.id }, h('strong', { 'data-dsh-serif': '' }, p.title), h('div', { className: 'dsh-row-actions', 'data-window-drag-exclude': '' }, h(W.Button, { icon: 'reply', disabled: busy || dirty || activeJob, onClick: () => perform(async () => { try { await api({ action: 'restore', id: p.id, revision: p.revision, confirmed: true }); } catch (e) { if (e?.status === 404 || e?.code === 'PROJECT_NOT_FOUND') await refresh().catch(() => {}); throw e; } await refresh(); await open(p.id); setNotice(t('工程已恢复。', 'Project restored.')); }) }, t('恢复工程', 'Restore project')), h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => setTrashTarget({ project: p, archived: true }) }, t('移入回收站', 'Move to Recycle Bin'))))})) : h(W.Empty,{title:t('没有归档工程','No archived projects'),icon:'folder'}) : projects.length ? h('div',{className:'media-project-list','data-tour':'media-projects'},h(ProjectLibrary,{items:projects,language:lang,t,searchHint:t('搜索标题、正文或模板','Search titles, text or templates'),searchText:p=>[p.title,p.body,p.template,templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh']].join(' '),updatedAt:p=>p.updated,renderItem:p=>h(W.Row,{key:p.id,title:p.title,disabled:running,meta:p.duration+t(' 秒 · 修订 ',' sec · revision ')+p.revision,description:(templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh'] || p.template),actions:h(React.Fragment,null,h(W.Button,{size:'sm',icon:'edit',disabled:running,onClick:()=>{setEditorTab('content');navigate(p.id);}},t('编辑','Open')),h(W.Button,{size:'sm',variant:'ghost',icon:'folder',disabled:busy||dirty||activeJob,onClick:()=>setArchiveTarget(p)},t('归档','Archive')),h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy||dirty||activeJob,onClick:()=>setTrashTarget({project:p,archived:false})},t('移入回收站','Trash'))),onClick:()=>{setEditorTab('content');navigate(p.id);}})})) : h(W.Empty,{title:t('还没有视频工程','No video projects yet'),icon:'video',action:h(W.Button,{variant:'primary',icon:'plus',disabled:running,onClick:()=>navigate('new')},t('新建视频','New video'))},t('点击“新建视频”，选择模板并保存。环境可以稍后准备。','Choose New video, select a template and save. The renderer can be prepared later.')) :
- editorTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : editorTab === 'assets' ? h(MediaAssets,{project,dirty,running,fileRef,upload,perform,setProject,t}) : editorTab === 'exports' ? h(MediaExports,{project,dirty,running,activeJob,busy,setArchiveReview,onTrash:()=>setTrashTarget({project,archived:false}),t}) :
+ !project && !creating ? libraryTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : libraryTab === 'archives' ? archived.length ? h('section',{className:'media-project-list'},h('div', { className: 'bar', style: { justifyContent: 'space-between' } }, h('p', { className: 'muted', style: { margin: 0 } }, t('归档保留素材与成品，不占当前 30 个工程名额。恢复后可以继续编辑。', 'Archives retain media and output, freeing an active project slot. Restore to edit again.')), h(W.Button, { variant: 'outline', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => { setError(''); setClearArchivedDialog(true); } }, t('清空已归档（全部移入回收站）', 'Clear archived (Recycle Bin)'))),
+h(ProjectLibrary,{items:archived,scope:'archives',language:lang,t,searchHint:t('搜索归档工程','Search archived projects'),searchText:p=>[p.title,p.body,p.template].join(' '),updatedAt:p=>p.updated,renderItem:p=>h('div', { className: 'bar dsh-row', 'data-dsh-row': '', 'data-dsh-card': '', key: p.id }, h('div', { className: 'media-archive-summary' },
+ h('strong', { 'data-dsh-serif': '' }, p.title),
+ h('p', { className: 'w-muted' }, [p.duration + 's', 'R' + p.revision, p.updated && new Date(p.updated).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')].filter(Boolean).join(' · '))),
+ h('div', { className: 'dsh-row-actions', 'data-always-visible': 'true', 'data-window-drag-exclude': '' }, h(W.Button, { variant: 'primary', icon: 'reply', disabled: busy || dirty || activeJob, onClick: () => perform(async () => { try { await api({ action: 'restore', id: p.id, revision: p.revision, confirmed: true }); } catch (e) { if (e?.status === 404 || e?.code === 'PROJECT_NOT_FOUND') await refresh().catch(() => {}); throw e; } await refresh(); await open(p.id); setNotice(t('工程已恢复。', 'Project restored.')); }) }, t('恢复工程', 'Restore project')), h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => setTrashTarget({ project: p, archived: true }) }, t('移入回收站', 'Move to Recycle Bin'))))})) : h(W.Empty,{title:t('没有归档工程','No archived projects'),icon:'folder'}) : projects.length ? h('div',{className:'media-project-list','data-tour':'media-projects'},h(ProjectLibrary,{items:projects,language:lang,t,searchHint:t('搜索标题、正文或模板','Search titles, text or templates'),searchText:p=>[p.title,p.body,p.template,templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh']].join(' '),updatedAt:p=>p.updated,renderItem:p=>h(W.Row,{key:p.id,title:p.title,disabled:running,
+ status:p.renders?.length ? (p.renders[0].revision===p.revision?t('已导出','Exported'):t('需重新导出','Export out of date')) : t('未导出','No export'),
+ meta:({landscape:'16:9',portrait:'9:16',square:'1:1'}[p.format] || '')+' · '+p.duration+t(' 秒 · 修订 ',' sec · revision ')+p.revision,description:[templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh'] || p.template,p.body?.trim().replace(/\s+/g,' ').slice(0,54),p.updated && new Date(p.updated).toLocaleString(lang==='en'?'en-US':'zh-CN')].filter(Boolean).join(' · '),actions:h('div',{className:'media-doc-actions'},h(W.Button,{size:'sm',icon:'edit',disabled:running,onClick:()=>{setEditorTab('content');navigate(p.id);}},t('编辑','Open')),h(W.Button,{size:'sm',variant:'ghost',icon:'folder',disabled:busy||dirty||activeJob,onClick:()=>setArchiveTarget(p)},t('归档','Archive')),h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy||dirty||activeJob,onClick:()=>setTrashTarget({project:p,archived:false})},t('移入回收站','Trash'))),onClick:()=>{setEditorTab('content');navigate(p.id);}})})) : h(MediaStart,{engine,templates,lang,t,busy:running,onSelect:beginProject}) :
+ editorTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : editorTab === 'assets' ? h(MediaAssets,{project,dirty,running,assetsAction,assetsLabel,saveHint,goBack:()=>setEditorTab('content'),fileRef,upload,perform,setProject,t}) : editorTab === 'exports' ? h(MediaExports,{project,dirty,running,activeJob,busy,setArchiveReview,onTrash:()=>setTrashTarget({project,archived:false}),t}) :
  h(React.Fragment,null,
   h('div',{className:'media-console-bar'},
    h('div',{className:'media-console-id'},
-    h('span',{className:'media-console-chip'},'OP-DSH · '+title.toUpperCase()),
-    h('span',null,project?(dirty?t('有未保存修改','Unsaved changes'):t('已保存 · 修订 ','Saved · revision ')+project.revision):t('新建视频工程','New video project'))),
+    h('span',{className:'media-console-chip'},engine==='hyperframes'?'HTML + GSAP':'React'),
+    h('span',{role:'status'},saveHint && !canSave ? saveHint : project?(dirty?t('有未保存修改','Unsaved changes'):t('已保存 · 修订 ','Saved · revision ')+project.revision):t('新建视频工程','New video project'))),
    h('div',{className:'media-mode-switch','data-tour':'media-mode',role:'group','aria-label':t('编辑模式切换','Editor mode switch')},
     h('button',{type:'button',className:'media-mode-btn','data-director-mode':'director','aria-pressed':editorMode==='director',onClick:()=>setEditorMode('director')},t('导演台','Director')),
     h('button',{type:'button',className:'media-mode-btn','data-director-mode':'form','aria-pressed':editorMode==='form',onClick:()=>setEditorMode('form')},t('表单','Form')))),
   editorMode === 'director'
-   ? h(MediaDirectorConsole,{engine,title,project,fields,setFields,durationText,setDurationText,setDurationTouched,durationValid,dirty,setDirty,setError,syncFields,fieldsOf,templates,lang,render,stale,job,running,ready:environment.ready,busy,start,perform,setNotice,setEditorTab,setExportReview,slideshowWarning,exportHint,controlId,t})
+   ? h(MediaDirectorConsole,{engine,title,project,fields,setFields,durationText,setDurationText,setDurationTouched,durationValid,dirty,setDirty,setError,syncFields,fieldsOf,templates,lang,render,stale,job,running,ready:environment.ready,busy,start,perform,setNotice,setEditorTab,setExportReview,slideshowWarning,exportHint,controlId,t,layout,assetsAction,assetsLabel,saveHint})
    : h('div',{className:'media-editor',style:{'--media-fields-width':fieldsSplit.size+'px','--media-inspector-width':inspectorSplit.size+'px'}},h('section',{className:'media-content-fields','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('模板与内容','Template and content')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-template' }, t('模板', 'Template')),h('select', { id: controlId+'-template', disabled: running, value: fields.template, onChange: e => { setFields({ ...fields, template: e.target.value }); setDirty(true); } }, templates.map(row => h('option', { key: row.id, value: row.id }, lang === 'en' ? row.en : row.zh)))),
 h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-title' }, t('标题（最多 72 字符）', 'Title (up to 72 characters)')),h(W.Input, { id: controlId+'-title', value: fields.title, disabled: running, maxLength: 72, onChange: e => { setFields({ ...fields, title: e.target.value }); setDirty(true); } })),
 h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-body' }, t('正文（轮播时每行对应一页）', 'Body (one line per slideshow page)')),h('textarea', { id: controlId+'-body', value: fields.body, disabled: running, maxLength: 360, rows: 4, onChange: e => { setFields({ ...fields, body: e.target.value }); setDirty(true); } })),slideshowWarning ? h(W.Status,{tone:'warn'},slideshowWarning) : null,dirty?h('p',{className:'w-muted'},t('有未保存修改；切换工程前会提醒。','Unsaved changes. You will be asked before switching projects.')):project?h('p',{className:'w-muted'},t('已保存 · 修订 ','Saved · revision ')+project.revision):null,project && h(W.Button, { icon: 'close', disabled: running || !dirty, onClick: () => { syncFields(fieldsOf(project)); setDirty(false); setError(''); } }, t('取消修改', 'Discard changes'))),
  h(W.SplitResizer,{...fieldsSplit.resizerProps,className:'media-split-resizer media-split-resizer-left',label:t('调整内容栏宽度','Resize content column')}),
- h(MediaCanvas,{project,fields,render,dirty,stale,job,running,ready:environment.ready,busy,start,perform,setNotice,t}),
+ h(MediaCanvas,{project,fields,render,dirty,stale,job,running,ready:environment.ready && !preflight,exportHint,busy,start,perform,setNotice,t}),
  h(W.SplitResizer,{...inspectorSplit.resizerProps,className:'media-split-resizer media-split-resizer-right',label:t('调整设置栏宽度','Resize inspector column')}),
  h('aside',{className:'media-properties','data-tour':'media-inspector','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('视频设置','Video settings')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-format' }, t('画幅', 'Canvas')),h('select', { id: controlId+'-format', value: fields.format, disabled: running, onChange: e => { setFields({ ...fields, format: e.target.value }); setDirty(true); } }, ['landscape', 'portrait', 'square'].map((key, i) => h('option', { key, value: key }, [t('横屏 16:9', 'Landscape 16:9'), t('竖屏 9:16', 'Portrait 9:16'), t('正方形', 'Square')][i])))),
 h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-duration' }, t('时长（3–30 秒）', 'Duration (3–30 seconds)')),h(W.Input, { id: controlId+'-duration', type: 'number', inputMode: 'numeric', min: 3, max: 30, step: 1, value: durationText, disabled: running, 'aria-invalid': durationTouched && !durationValid ? 'true' : 'false', onBlur: () => setDurationTouched(true), onChange: e => { const raw = e.target.value; setDurationText(raw); setFields({ ...fields, duration: raw.trim() === '' ? NaN : Number(raw) }); setDirty(true); } })),
- h('section',{className:'w-section'},h('p',null,t('已上传素材 ','Uploaded media ')+(project?.assets.length || 0)),h(W.Button,{icon:'upload',disabled:!project || running || dirty,onClick:()=>setEditorTab('assets')},t('上传素材','Upload media')),project?h('a',{className:'w-button',href:urlFor(project,'source'),download:''},h(W.Icon,{name:'download',size:16}),t('下载可编辑工程','Download editable project')):null),
+ h('section',{className:'w-section'},h('p',null,t('已上传素材 ','Uploaded media ')+(project?.assets.length || 0)),h(W.Button,{icon:'upload',...assetsAction},assetsLabel),project?h('a',{className:'w-button',href:urlFor(project,'source'),download:''},h(W.Icon,{name:'download',size:16}),t('下载可编辑工程','Download editable project')):null),
  h('p',{className:'w-muted'},t('导出使用本地 ','Exports use the local ')+title+t(' 引擎。',' engine.')),h('p',{className:'w-muted'},t('图片、音频和无声视频；单文件 20 MB，工程合计 40 MB。','Images, audio and muted video; 20 MB per file, 40 MB per project.')),engine==='remotion'?h('a',{href:'https://www.remotion.dev/license',target:'_blank',rel:'noopener noreferrer'},t('Remotion 许可说明','Remotion license')):null)))),
  project && exportReview ? h(W.Dialog,{className:'dmw media-dialog',title:t('导出前检查','Check before export'),closeLabel:t('取消导出','Cancel export'),busy:running,onClose:()=>setExportReview(false)},
  h('p', null, t('确认后启动官方渲染，生成新 MP4；工程内容不会被修改。', 'Rendering starts after you confirm and produces a new MP4. Your project is not modified.')),
  h('ul', { className: 'media-export-checks' }, h('li', null, t('标题：', 'Title: ') + project.title), h('li', null, t('画幅与时长：', 'Canvas and duration: ') + ({ landscape: t('横屏 16:9', 'Landscape 16:9'), portrait: t('竖屏 9:16', 'Portrait 9:16'), square: t('正方形', 'Square') }[project.format] || project.format) + ' · ' + project.duration + t(' 秒', ' sec')), h('li', null, t('素材：', 'Media: ') + project.assets.length + t(' 个', ' items')), h('li', null, t('修订：', 'Revision: ') + project.revision), h('li', null, t('渲染环境：', 'Renderer: ') + (environment.ready ? t('已准备', 'ready') : t('未准备', 'not ready'))), h('li', null, t('上次导出：', 'Last export: ') + (render ? t('修订 ', 'revision ') + render.revision : t('尚未导出', 'none yet')))),
  !project.assets.length ? h(W.Status, null, t('没有上传素材，本次只渲染模板内容。', 'No media uploaded; this export renders the template only.')) : null,
  render && render.revision !== project.revision ? h(W.Status, null, t('上一份 MP4 对应修订 ', 'The last MP4 uses revision ') + render.revision + t('，本次会生成修订 ', '; this export creates revision ') + project.revision + t(' 的新成品；旧成品保留在导出记录中。', '. Older files stay in Exports.')) : null,
- h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'primary', icon: 'download', disabled: running || dirty || !environment.ready, title: exportHint, onClick: () => { setExportReview(false); start('render'); } }, t('开始导出', 'Start export')), h(W.Button, { disabled: running, onClick: () => setExportReview(false) }, t('取消导出', 'Cancel export')))) : null,
+ h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'primary', icon: 'download', disabled: running || dirty || !environment.ready || !!preflight, title: exportHint, onClick: () => { setExportReview(false); start('render'); } }, t('开始导出', 'Start export')), h(W.Button, { disabled: running, onClick: () => setExportReview(false) }, t('取消导出', 'Cancel export')))) : null,
  pending ? h(W.Dialog,{className:'dmw media-dialog',title:t('有未保存的修改','Unsaved changes'),closeLabel:t('留在当前','Stay here'),busy:running,onClose:()=>setPending(null)},h('p', null, t('有未保存内容，如何继续？', 'You have unsaved changes.')),
 conflict ? h(W.Status, { tone: 'error' }, t('此工程已在别处更新，直接保存会再次冲突。请选择放弃修改并载入最新版本，或留在当前复制需要的输入。', 'This project changed elsewhere, so saving again would conflict. Discard and load the latest revision, or stay here to copy your input.')) : null,
  !canSave && !conflict ? h(W.Status, { tone: 'warn' }, saveHint) : null,
