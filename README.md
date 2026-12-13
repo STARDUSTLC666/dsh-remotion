@@ -2,9 +2,9 @@
 
 # Remotion
 
-> **在 DeepSeek Harness 中用 React 创作、预演并导出高清 MP4 视频。**
+> **把 React 组件做成视频，改完画面或数据后可以重新渲染。**
 
-内置 **OP-DSH 非线性多轨实体导演台**、13 个官方 Remotion 技能与工程模板库，支持 Studio 预览、本地渲染与可编辑工程归档。
+从 DeepSeek Harness 中的 Remotion 模板开始，安排镜头、素材和音轨，在 Remotion Studio 检查每一帧。导出 MP4 时保留工程源码，后续可以继续改组件。需要 DSH `>=0.2.2-rc.1`。
 
 [![npm](https://img.shields.io/npm/v/dsh-remotion)](https://www.npmjs.com/package/dsh-remotion) [![downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-remotion-downloads.svg)](https://www.npmjs.com/package/dsh-remotion) [![total downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-remotion-total-downloads.svg)](https://www.npmjs.com/package/dsh-remotion)
 

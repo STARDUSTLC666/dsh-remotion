@@ -2,9 +2,9 @@
 
 # Remotion
 
-> **Build, preview, and export HD MP4 videos from React projects inside DeepSeek Harness.**
+> **Turn React components into video and render a new cut when your visuals or data change.**
 
-Ships with the **OP-DSH Hardware Multi-Track Director Console**, 13 official Remotion skills, template library, official Studio preview, local MP4 rendering, and editable source archives.
+Start from a Remotion template in DeepSeek Harness. Arrange scenes, assets and audio, then inspect individual frames in Remotion Studio. Render an MP4 locally and keep the React source for future revisions. Requires DSH `>=0.2.2-rc.1`.
 
 [![npm](https://img.shields.io/npm/v/dsh-remotion)](https://www.npmjs.com/package/dsh-remotion) [![downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-remotion-downloads.svg)](https://www.npmjs.com/package/dsh-remotion) [![total downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-remotion-total-downloads.svg)](https://www.npmjs.com/package/dsh-remotion)
 
