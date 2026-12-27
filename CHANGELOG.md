@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.14.1 (2026-12-27)
+
+- 修复 DSH 0.3.0-rc.3 启动时更新组件读取未注入的 root 导致的崩溃。服务端和网页端均兼容 Cordis 4.1 和 4.2。
+- Update the host and browser hooks to @stardustlc/dsh-updates 0.2.13 to avoid reading an undeclared root service on Cordis 4.2.
+
 ## 0.14.0 (2026-12-13)
 
 - 工程库首次打开可直接选择标题卡、产品介绍或图文轮播。导演台按导出的图文布局显示分镜，脚本默认展开，支持保存后直接添加素材。
