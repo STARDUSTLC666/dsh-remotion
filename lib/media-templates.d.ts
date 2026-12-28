@@ -6,6 +6,7 @@ export interface MediaAsset {
     file: string;
     kind: 'image' | 'audio' | 'video';
     bytes: number;
+    sha256?: string;
 }
 export interface MediaFields {
     template: string;
@@ -23,6 +24,7 @@ export interface MediaProject extends MediaFields {
         id: string;
         revision: number;
         bytes: number;
+        sha256?: string;
         created: string;
     }>;
 }

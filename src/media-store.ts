@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile, rename, readdir, stat, lstat, unlink, realpath, rmdir } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, writeFile, rename, readdir, open, lstat, unlink, realpath, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve, relative, isAbsolute, extname } from 'node:path'
+import { join, resolve, relative, isAbsolute, extname, sep, dirname } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { MediaError, validateFields, type MediaEngine, type MediaProject, type MediaAsset } from './media-templates.js'
 import { movePathToTrash, movePathsToTrash } from './trash.js'
@@ -12,6 +12,17 @@ export type TrashPathsFn = typeof movePathsToTrash
 const MEDIA_ID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const ASSET_EXT_RE = '(?:png|jpg|webp|mp3|wav|m4a|mp4)'
 const validTime = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
+
+const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+const validHash = (v: unknown) => v === undefined || typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+const unsafe = () => new MediaError('项目文件或目录不能使用符号链接或目录联接。', 'STORAGE_UNSAFE')
+const corrupt = () => new MediaError('工程记录损坏，原文件已保留。', 'PROJECT_CORRUPT')
+const changed = () => new MediaError('素材已改变或丢失，请重新上传并检查。', 'ASSET_CHANGED')
+const lock = async (path: string) => lockfile.lock(path, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } }).catch(error => {
+  if (error.code === 'ELOCKED') throw new MediaConflict('另一窗口正在修改工程，请稍后重试。')
+  throw error
+})
 
 export function mediaId(value: unknown): string {
   if (typeof value !== 'string' || !MEDIA_ID_RE.test(value)) throw new MediaError('项目或任务编号无效。', 'ID_INVALID')
@@ -30,28 +41,38 @@ export class MediaStore {
     this.customTrashPaths = options?.trashPaths
   }
   private async trashDirs(dirs: string[]): Promise<void> {
-    if (dirs.length === 0) return
-    if (this.customTrashPaths) {
-      await this.customTrashPaths(dirs)
-      return
+    if (!dirs.length) return
+    if (this.customTrashPath && !this.customTrashPaths) {
+      for (const dir of dirs) {
+        await this.customTrashPath(dir)
+        await this.verifyMoved(dir)
+      }
+    } else {
+      await (this.customTrashPaths ?? movePathsToTrash)(dirs)
+      for (const dir of dirs) await this.verifyMoved(dir)
     }
-    if (this.customTrashPath) {
-      for (const dir of dirs) await this.customTrashPath(dir)
-      return
-    }
-    await movePathsToTrash(dirs)
+  }
+  private async verifyMoved(dir: string): Promise<void> {
+    try { await lstat(dir) } catch (error) { if (missing(error)) return; throw error }
+    throw new MediaConflict('工程仍在原位置，请检查后重试。')
   }
   private async detachRunJunctions(dir: string): Promise<void> {
     const runsDir = join(dir, 'runs')
-    const runEntries = await readdir(runsDir).catch(() => [])
-    for (const runId of runEntries) {
+    try { await this.checkPath(runsDir) } catch (error) { if (missing(error)) return; throw error }
+    for (const runId of await readdir(runsDir)) {
       if (!MEDIA_ID_RE.test(runId)) continue
-      const linkPath = join(runsDir, runId, 'node_modules')
-      const linkInfo = await lstat(linkPath).catch(() => null)
-      if (linkInfo?.isSymbolicLink()) await unlink(linkPath).catch(() => {})
+      const run = join(runsDir, runId)
+      if (!(await lstat(run)).isDirectory()) throw unsafe()
+      const link = join(run, 'node_modules')
+      try { if ((await lstat(link)).isSymbolicLink()) await unlink(link) }
+      catch (error) { if (!missing(error)) throw error }
     }
   }
-  async init(): Promise<void> { await mkdir(join(this.root, 'projects'), { recursive: true, mode: 0o700 }) }
+  async init(): Promise<void> {
+    const dir = join(this.root, 'projects')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (!(await lstat(dir)).isDirectory()) throw unsafe()
+  }
   async path(id: string, archived = false): Promise<string> {
     await this.init()
     const dir = join(this.root, archived ? 'archives' : 'projects', mediaId(id))
@@ -64,43 +85,64 @@ export class MediaStore {
       }
       throw error
     }
-    if (info.isSymbolicLink()) throw new MediaError('项目目录不能是符号链接。', 'STORAGE_UNSAFE')
+    if (!info.isDirectory()) throw unsafe()
     await this.checkPath(dir)
     return dir
   }
   async checkPath(path: string): Promise<void> {
-    const base = await realpath(this.root), actual = await realpath(path), rel = relative(base, actual)
-    if (rel === '..' || rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) || isAbsolute(rel)) throw new MediaError('文件不在本插件项目目录内。', 'STORAGE_UNSAFE')
+    // macOS /var and Windows short paths can name the same data root as
+    // realpath(root). The renderer passes a canonical executable path, while
+    // projects use the configured spelling. Do not allow redirects below it.
+    const base = await realpath(this.root)
+    const outside = (rel: string) => rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)
+    let rel = relative(this.root, path)
+    if (outside(rel)) rel = relative(base, path)
+    if (outside(rel) || relative(resolve(base, rel), await realpath(path)) !== '') throw unsafe()
   }
-  async get(id: string, archived = false): Promise<MediaProject> {
-    const file = join(await this.path(id, archived), 'project.json')
-    try {
-      await this.checkPath(file)
-      if ((await stat(file)).size > 65536) throw new MediaError('工程记录过大，请保留文件后检查。', 'PROJECT_CORRUPT')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        throw new MediaError('工程不存在或原文件已被移除，列表已自动同步。', 'PROJECT_NOT_FOUND', 404)
-      }
-      throw error
-    }
-    const p = JSON.parse(await readFile(file, 'utf8')) as MediaProject
-    validateFields(p)
-    if (p.id !== id || !Number.isInteger(p.revision) || p.revision < 1 || !validTime(p.updated) || !Array.isArray(p.assets) || p.assets.length > 12 || !Array.isArray(p.renders)) throw new MediaError('工程记录损坏；原文件已保留。', 'PROJECT_CORRUPT')
+  private parseRecord(id: string, raw: string): MediaProject {
+    let p: MediaProject
+    try { p = JSON.parse(raw); validateFields(p) } catch { throw corrupt() }
+    if (p.id !== id || !Number.isSafeInteger(p.revision) || p.revision < 1 || !validTime(p.updated)
+      || !Array.isArray(p.assets) || p.assets.length > 12 || !Array.isArray(p.renders)) throw corrupt()
+    const assets = new Set<string>(), renders = new Set<string>()
     for (const a of p.assets) {
-      if (!a || typeof a !== 'object' || typeof a.name !== 'string' || typeof a.file !== 'string' || !['image', 'audio', 'video'].includes(a.kind) || !Number.isSafeInteger(a.bytes) || a.bytes < 0) throw new MediaError('素材记录无效。', 'PROJECT_CORRUPT')
-      mediaId(a.id)
-      if (!new RegExp('^' + a.id + '\\.' + ASSET_EXT_RE + '$').test(a.file)) throw new MediaError('素材记录无效。', 'PROJECT_CORRUPT')
+      if (!a || typeof a.id !== 'string' || !MEDIA_ID_RE.test(a.id) || assets.has(a.id)
+        || typeof a.name !== 'string' || typeof a.file !== 'string' || !new RegExp('^' + a.id + '\\.' + ASSET_EXT_RE + '$').test(a.file)
+        || a.kind !== (/\.(png|jpg|webp)$/.test(a.file) ? 'image' : a.file.endsWith('.mp4') ? 'video' : 'audio')
+        || !Number.isSafeInteger(a.bytes) || a.bytes < 0 || a.bytes > 20 * 1024 * 1024 || !validHash(a.sha256)) throw corrupt()
+      assets.add(a.id)
     }
     for (const r of p.renders) {
-      if (!r || typeof r !== 'object' || !Number.isInteger(r.revision) || r.revision < 1 || !Number.isSafeInteger(r.bytes) || r.bytes < 0 || !validTime(r.created)) throw new MediaError('成片记录无效。', 'PROJECT_CORRUPT')
-      mediaId(r.id)
+      if (!r || typeof r.id !== 'string' || !MEDIA_ID_RE.test(r.id) || renders.has(r.id)
+        || !Number.isSafeInteger(r.revision) || r.revision < 1 || r.revision > p.revision || !validTime(r.created)
+        || !Number.isSafeInteger(r.bytes) || r.bytes < 0 || !validHash(r.sha256)) throw corrupt()
+      renders.add(r.id)
     }
     return p
+  }
+  private async readRecord(dir: string): Promise<string> {
+    const file = join(dir, 'project.json')
+    try {
+      const info = await lstat(file)
+      if (!info.isFile()) throw unsafe()
+      if (info.size > 65536) throw corrupt()
+      return await readFile(file, 'utf8')
+    } catch (error) {
+      if (missing(error)) throw new MediaError('工程不存在或原文件已被移除，列表已自动同步。', 'PROJECT_NOT_FOUND', 404)
+      throw error
+    }
+  }
+  async get(id: string, archived = false): Promise<MediaProject> {
+    return this.parseRecord(id, await this.readRecord(await this.path(id, archived)))
   }
   async listWithWarnings(archived = false): Promise<{ projects: MediaProject[]; corrupted: Array<{ id: string; detail: string }> }> {
     await this.init()
     const folder = join(this.root, archived ? 'archives' : 'projects')
-    const entries = await readdir(folder).catch(error => { if (archived && error.code === 'ENOENT') return []; throw error })
+    try { await this.checkPath(folder) } catch (error) {
+      if (archived && missing(error)) return { projects: [], corrupted: [] }
+      throw error
+    }
+    const entries = await readdir(folder)
     const ids = entries.filter(id => MEDIA_ID_RE.test(id))
     const projects: MediaProject[] = []
     const corrupted: Array<{ id: string; detail: string }> = []
@@ -113,9 +155,9 @@ export class MediaStore {
         if (outcome.status === 'fulfilled') projects.push(outcome.value)
         else {
           const reasonCode = (outcome.reason as { code?: string } | undefined)?.code
-          if (reasonCode !== 'ENOENT' && reasonCode !== 'PROJECT_NOT_FOUND') {
+          if (reasonCode === 'PROJECT_CORRUPT' || reasonCode === 'STORAGE_UNSAFE') {
             corrupted.push({ id: batch[j], detail: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason) })
-          }
+          } else if (reasonCode !== 'ENOENT' && reasonCode !== 'PROJECT_NOT_FOUND') throw outcome.reason
         }
       }
     }
@@ -128,11 +170,11 @@ export class MediaStore {
   /** Move a complete managed project without deleting sources, assets or renders. */
   async archive(id: string, revision: unknown, restore = false): Promise<MediaProject> {
     await this.init()
-    const unlock = await lockfile.lock(join(this.root, 'projects'), { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(join(this.root, 'projects'))
     let release: (() => Promise<void>) | undefined
     try {
       const source = await this.path(id, restore)
-      release = await lockfile.lock(source, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+      release = await lock(source)
       const p = await this.get(id, restore)
       if (revision !== p.revision) throw new MediaConflict('工程已更新，请重新读取后再归档或恢复。')
       if (restore && (await this.list()).length >= 30) throw new MediaConflict('当前项目已达 30 个，请先归档其他项目再恢复。')
@@ -142,23 +184,22 @@ export class MediaStore {
       if (await lstat(target).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error })) throw new MediaError('目标已有同编号工程，已保留两份文件，请先备份检查。', 'PROJECT_EXISTS')
       await rename(source, target)
       return p
-    } finally { if (release) await release(); await unlock() }
+    } finally { try { await release?.() } finally { await unlock() } }
   }
   /** Move a managed project directory (active or archived) into the OS Recycle Bin / Trash. */
   async trash(id: string, revision: unknown, archived = true): Promise<MediaProject> {
     await this.init()
-    const unlock = await lockfile.lock(join(this.root, 'projects'), { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(join(this.root, 'projects'))
     let release: (() => Promise<void>) | undefined
     try {
       const source = await this.path(id, archived)
-      release = await lockfile.lock(source, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+      release = await lock(source)
       const p = await this.get(id, archived)
       if (revision !== p.revision) throw new MediaConflict('工程已更新，请重新读取后再移入回收站。')
       // Detach any leftover run node_modules symlink/junction before trashing so shared runtime files are never touched.
       await this.detachRunJunctions(source)
-      // Release the per-project lock before handing the directory to the OS Recycle Bin (prevents Windows handle/lock conflicts).
-      await release()
-      release = undefined
+      // proper-lockfile creates a sibling .lock directory, so keep it held
+      // through the OS call to prevent a writer racing the confirmed revision.
       await this.trashDirs([source])
       return p
     } finally {
@@ -169,7 +210,7 @@ export class MediaStore {
   /** Move all currently archived project directories into the OS Recycle Bin / Trash in a single batch. */
   async trashArchived(): Promise<{ trashedCount: number; ids: string[] }> {
     await this.init()
-    const unlock = await lockfile.lock(join(this.root, 'projects'), { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(join(this.root, 'projects'))
     try {
       const { projects } = await this.listWithWarnings(true)
       if (projects.length === 0) return { trashedCount: 0, ids: [] }
@@ -177,12 +218,9 @@ export class MediaStore {
       const ids: string[] = []
       for (const p of projects) {
         const source = await this.path(p.id, true)
-        const release = await lockfile.lock(source, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
-        try {
-          await this.detachRunJunctions(source)
-        } finally {
-          await release()
-        }
+        // Archive and restore both hold the global projects lock. Active
+        // editors cannot write archives, so only active projects need a second lock.
+        await this.detachRunJunctions(source)
         dirs.push(source)
         ids.push(p.id)
       }
@@ -195,7 +233,8 @@ export class MediaStore {
   /** Move verified corrupted project directories into the OS Recycle Bin / Trash; refuses healthy projects and symlinks. */
   async trashCorrupted(items?: Array<{ id: string; archived?: boolean }>): Promise<{ trashedCount: number; ids: string[] }> {
     await this.init()
-    const unlock = await lockfile.lock(join(this.root, 'projects'), { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(join(this.root, 'projects'))
+    const releases: Array<() => Promise<void>> = []
     try {
       const candidates: Array<{ id: string; archived: boolean }> = []
       const seen = new Set<string>()
@@ -228,37 +267,46 @@ export class MediaStore {
           if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue
           throw error
         }
-        if (info.isSymbolicLink()) throw new MediaError('项目目录不能是符号链接。', 'STORAGE_UNSAFE')
+        if (info.isSymbolicLink()) throw unsafe()
         if (!info.isDirectory()) throw new MediaError('清理目标必须是损坏工程目录。', 'STORAGE_UNSAFE')
         await this.checkPath(dir)
+        if (!candidate.archived) releases.push(await lock(dir))
         let isCorrupt = false
         try {
           await this.get(candidate.id, candidate.archived)
         } catch (error) {
           const code = (error as { code?: string } | undefined)?.code
           if (code === 'ENOENT' || code === 'PROJECT_NOT_FOUND') continue
+          if (code !== 'PROJECT_CORRUPT') throw error
           isCorrupt = true
         }
         if (!isCorrupt) throw new MediaError('该工程当前完好，拒绝作为损坏目录清理。', 'PROJECT_NOT_CORRUPT')
-        await this.detachRunJunctions(dir)
         dirs.push(dir)
         ids.push(candidate.id)
       }
       if (dirs.length === 0) return { trashedCount: 0, ids: [] }
+      for (const dir of dirs) await this.detachRunJunctions(dir)
       await this.trashDirs(dirs)
       return { trashedCount: ids.length, ids }
     } finally {
+      await Promise.allSettled(releases.map(release => release()))
       await unlock()
     }
   }
-  private async write(p: MediaProject): Promise<void> {
+  private async write(p: MediaProject, previous?: string): Promise<void> {
     const dir = await this.path(p.id), temp = join(dir, randomUUID() + '.tmp')
-    try { await writeFile(temp, JSON.stringify(p, null, 2), { flag: 'wx', mode: 0o600 }); await rename(temp, join(dir, 'project.json')) }
-    finally { await unlink(temp).catch(() => {}) }
+    const raw = JSON.stringify(p, null, 2)
+    if (Buffer.byteLength(raw) > 65536) throw new MediaError('保存后工程记录超过限制，原文件已保留。', 'PROJECT_TOO_LARGE')
+    this.parseRecord(p.id, raw)
+    try {
+      await writeFile(temp, raw, { flag: 'wx', mode: 0o600, flush: true })
+      if (previous !== undefined && await this.readRecord(dir) !== previous) throw new MediaConflict('工程文件已被其他程序修改，原文件已保留。')
+      await rename(temp, join(dir, 'project.json'))
+    } finally { await unlink(temp).catch(() => {}) }
   }
   async create(value: unknown): Promise<MediaProject> {
     await this.init()
-    const unlock = await lockfile.lock(join(this.root, 'projects'), { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(join(this.root, 'projects'))
     try {
       if ((await this.list()).length >= 30) throw new MediaError('工作台最多保存 30 个当前项目，请先归档现有工程。', 'PROJECT_LIMIT')
       const p: MediaProject = { ...validateFields(value), id: randomUUID(), revision: 1, updated: new Date().toISOString(), assets: [], renders: [] }
@@ -273,13 +321,37 @@ export class MediaStore {
     } finally { await unlock() }
   }
   async edit(id: string, revision: unknown, fn: (p: MediaProject) => Promise<void> | void, bump = true): Promise<MediaProject> {
+    return this.change(id, revision, fn, bump)
+  }
+  private async change(id: string, revision: unknown, fn: (p: MediaProject) => Promise<void> | void,
+    bump: boolean, cleanup?: (committed: boolean) => Promise<void>): Promise<MediaProject> {
     const dir = await this.path(id)
-    const unlock = await lockfile.lock(dir, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const unlock = await lock(dir)
+    let committed = false
     try {
-      const p = await this.get(id)
-      if (revision !== undefined && revision !== p.revision) throw new MediaConflict('工程已在另一窗口更新。你的输入仍保留，请重新打开最新版本后比较。')
-      await fn(p); if (bump) p.revision++; p.updated = new Date().toISOString(); await this.write(p); return p
-    } finally { await unlock() }
+      const previous = await this.readRecord(await this.path(id))
+      const p = this.parseRecord(id, previous)
+      // Render jobs append history without bumping the content revision.
+      if ((bump || revision !== undefined) && revision !== p.revision) throw new MediaConflict('工程已在另一窗口更新。你的输入仍保留，请重新打开最新版本后比较。')
+      const prior = p.revision
+      const content = () => JSON.stringify({ ...p, renders: undefined })
+      const original = !bump && content()
+      await fn(p)
+      if (p.id !== id || p.revision !== prior && (bump || revision === undefined || p.revision !== prior + 1)) throw corrupt()
+      if (bump) p.revision++
+      else if (p.revision === prior) {
+        if (content() !== original) throw new MediaConflict('修改工程内容需要更新修订号。')
+        if (JSON.stringify(p) === JSON.stringify(JSON.parse(previous))) return p
+      }
+      p.updated = new Date().toISOString()
+      await this.write(p, previous)
+      committed = true
+      return p
+    } finally {
+      // A rollback cannot race archive or remove a successfully committed upload
+      // if releasing the lock fails.
+      try { await cleanup?.(committed) } finally { await unlock() }
+    }
   }
   async update(id: string, revision: unknown, value: unknown): Promise<MediaProject> { return this.edit(id, revision, p => { Object.assign(p, validateFields(value)) }) }
   /** Reorder existing images atomically; audio/video slots and uploaded bytes stay intact. */
@@ -295,9 +367,29 @@ export class MediaStore {
     }, false)
   }
   async assetBytes(id: string, asset: MediaAsset): Promise<Buffer> {
-    const file = join(await this.path(id), 'assets', asset.file); await this.checkPath(file)
-    if ((await stat(file)).size !== asset.bytes || asset.bytes > 20 * 1024 * 1024) throw new MediaError('素材已改变，请重新上传并检查。', 'ASSET_CHANGED')
-    return readFile(file)
+    if (!new RegExp('^' + mediaId(asset.id) + '\\.' + ASSET_EXT_RE + '$').test(asset.file)) throw unsafe()
+    const file = join(await this.path(id), 'assets', asset.file)
+    try {
+      await this.checkPath(file)
+      if (!(await lstat(file)).isFile()) throw unsafe()
+      const handle = await open(file, 'r')
+      try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size !== asset.bytes || info.size > 20 * 1024 * 1024) throw changed()
+        const bytes = await handle.readFile()
+        if (bytes.length !== asset.bytes || asset.sha256 !== undefined && hash(bytes) !== asset.sha256) throw changed()
+        return bytes
+      } finally { await handle.close() }
+    } catch (error) {
+      if (missing(error)) throw changed()
+      throw error
+    }
+  }
+  private async unlinkUpload(file: string): Promise<void> {
+    try {
+      await this.checkPath(dirname(file))
+      await unlink(file)
+    } catch { /* Metadata is authoritative. Preserve a file we cannot safely unlink. */ }
   }
   async upload(id: string, revision: unknown, name: string, bytes: Buffer): Promise<MediaProject> {
     if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new MediaError('单个素材需为 1 字节–20 MB。', 'ASSET_SIZE')
@@ -318,32 +410,43 @@ export class MediaStore {
     else if (ext === '.mp4' && isIsoBmff) { kind = 'video'; suffix = '.mp4' }
     else throw new MediaError('仅支持内容与扩展名一致的 PNG、JPEG、WebP、MP3、WAV、M4A 或 MP4。', 'ASSET_FORMAT')
     let writtenFile: string | undefined
-    try {
-      return await this.edit(id, revision, async p => {
-        if (p.assets.length >= 12 || p.assets.reduce((n, a) => n + a.bytes, 0) + bytes.length > 40 * 1024 * 1024) throw new MediaError('每个项目最多 12 个素材、合计 40 MB。', 'ASSET_LIMIT')
-        if (kind !== 'image' && p.assets.some(a => a.kind === kind)) throw new MediaError(kind === 'audio' ? '已有背景音频，请先移除再替换。' : '已有背景视频，请先移除再替换。', kind === 'audio' ? 'AUDIO_EXISTS' : 'VIDEO_EXISTS')
-        const assetId = randomUUID(), dir = join(await this.path(id), 'assets'); await mkdir(dir, { recursive: true })
-        if ((await lstat(dir)).isSymbolicLink()) throw new MediaError('素材目录不能是符号链接或目录联接。', 'STORAGE_UNSAFE')
-        await this.checkPath(dir)
-        const asset = { id: assetId, name: name.replace(/[\x00-\x1f/\\]/g, '_').slice(0, 100), file: assetId + suffix, kind, bytes: bytes.length }
-        const destination = join(dir, asset.file)
-        await writeFile(destination, bytes, { flag: 'wx', mode: 0o600 })
-        writtenFile = destination
-        p.assets.push(asset)
-      })
-    } catch (error) {
-      if (writtenFile) await unlink(writtenFile).catch(() => {})
-      throw error
-    }
+    // Snapshot the caller's buffer before waiting for a concurrent edit.
+    bytes = Buffer.from(bytes)
+    return this.change(id, revision, async p => {
+      if (p.assets.length >= 12 || p.assets.reduce((n, a) => n + a.bytes, 0) + bytes.length > 40 * 1024 * 1024) throw new MediaError('每个项目最多 12 个素材、合计 40 MB。', 'ASSET_LIMIT')
+      if (kind !== 'image' && p.assets.some(a => a.kind === kind)) throw new MediaError(kind === 'audio' ? '已有背景音频，请先移除再替换。' : '已有背景视频，请先移除再替换。', kind === 'audio' ? 'AUDIO_EXISTS' : 'VIDEO_EXISTS')
+      const assetId = randomUUID(), dir = join(await this.path(id), 'assets'); await mkdir(dir, { recursive: true })
+      if ((await lstat(dir)).isSymbolicLink()) throw new MediaError('素材目录不能是符号链接或目录联接。', 'STORAGE_UNSAFE')
+      await this.checkPath(dir)
+      const asset = { id: assetId, name: name.replace(/[\x00-\x1f/\\]/g, '_').slice(0, 100), file: assetId + suffix, kind, bytes: bytes.length, sha256: hash(bytes) }
+      const destination = join(dir, asset.file)
+      const handle = await open(destination, 'wx', 0o600)
+      writtenFile = destination
+      try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
+      p.assets.push(asset)
+    }, true, async committed => {
+      if (!committed && writtenFile) await this.unlinkUpload(writtenFile)
+    })
   }
   async removeAsset(id: string, revision: unknown, assetId: string): Promise<MediaProject> {
     let file: string | undefined
-    const p = await this.edit(id, revision, async p => { const a = p.assets.find(a => a.id === mediaId(assetId)); if (!a) throw new MediaError('素材不存在。', 'ASSET_NOT_FOUND'); file = join(await this.path(id), 'assets', a.file); p.assets = p.assets.filter(a => a.id !== assetId) })
-    // Unlink only this managed upload, never a source file or a resolved link target.
-    if (file) await unlink(file).catch(() => {}); return p
+    return this.change(id, revision, async p => {
+      const a = p.assets.find(a => a.id === mediaId(assetId))
+      if (!a) throw new MediaError('素材不存在。', 'ASSET_NOT_FOUND')
+      const dir = join(await this.path(id), 'assets')
+      try {
+        await this.checkPath(dir)
+        if (!(await lstat(dir)).isDirectory()) throw unsafe()
+        file = join(dir, a.file)
+      } catch (error) { if (!missing(error)) throw error }
+      p.assets = p.assets.filter(a => a.id !== assetId)
+    }, true, async committed => {
+      // Unlink only our own reference, never a resolved symlink target.
+      if (committed && file) await this.unlinkUpload(file)
+    })
   }
   async snapshot(id: string, revision: unknown): Promise<{ project: MediaProject; assets: Map<string, Buffer> }> {
-    const dir = await this.path(id), unlock = await lockfile.lock(dir, { retries: { retries: 8, minTimeout: 30, maxTimeout: 60 } })
+    const dir = await this.path(id), unlock = await lock(dir)
     try { const project = await this.get(id); if (project.revision !== revision) throw new MediaConflict('项目已更新，请保存并重新预览。'); const assets = new Map<string, Buffer>(); for (const a of project.assets) assets.set(a.file, await this.assetBytes(id, a)); return { project, assets } }
     finally { await unlock() }
   }

@@ -96,7 +96,7 @@ node scripts/sync-skill-bundle.mjs
 node scripts/sync-skill-bundle.mjs --check
 ```
 
-两包测试都会检查公共源码与回归测试是否一致，防止副本漂移；单独检出时只跳过跨仓库比对，其余测试正常运行。测试覆盖损坏 YAML、不可读文件、空正文、注册异常/失效、内容变更与修复、卸载及清理异常，全程不调用视频或语音服务。
+`scripts/shared-source.json` 的键列出共享文件。两包测试都会在统一 CRLF 换行后核对 SHA-256，单独检出也可发现本地改动。同步会更新清单并覆盖 Remotion 的对应文件，执行前请先核对两边的修改。只有 HyperFrames 仓库时可用 `node scripts/sync-skill-bundle.mjs --refresh` 刷新本地清单。发布前仍需同步并重新构建两个包。测试覆盖损坏 YAML、不可读文件、空正文、注册异常/失效、内容变更与修复、卸载及清理异常，全程不调用视频或语音服务。
 
 ## License
 

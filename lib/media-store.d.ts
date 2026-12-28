@@ -15,10 +15,13 @@ export declare class MediaStore {
         trashPaths?: TrashPathsFn;
     });
     private trashDirs;
+    private verifyMoved;
     private detachRunJunctions;
     init(): Promise<void>;
     path(id: string, archived?: boolean): Promise<string>;
     checkPath(path: string): Promise<void>;
+    private parseRecord;
+    private readRecord;
     get(id: string, archived?: boolean): Promise<MediaProject>;
     listWithWarnings(archived?: boolean): Promise<{
         projects: MediaProject[];
@@ -48,10 +51,12 @@ export declare class MediaStore {
     private write;
     create(value: unknown): Promise<MediaProject>;
     edit(id: string, revision: unknown, fn: (p: MediaProject) => Promise<void> | void, bump?: boolean): Promise<MediaProject>;
+    private change;
     update(id: string, revision: unknown, value: unknown): Promise<MediaProject>;
     /** Reorder existing images atomically; audio/video slots and uploaded bytes stay intact. */
     reorderImages(id: string, revision: unknown, order: unknown): Promise<MediaProject>;
     assetBytes(id: string, asset: MediaAsset): Promise<Buffer>;
+    private unlinkUpload;
     upload(id: string, revision: unknown, name: string, bytes: Buffer): Promise<MediaProject>;
     removeAsset(id: string, revision: unknown, assetId: string): Promise<MediaProject>;
     snapshot(id: string, revision: unknown): Promise<{

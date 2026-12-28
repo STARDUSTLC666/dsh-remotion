@@ -1,5 +1,12 @@
 # 更新记录
 
+## 0.15.0 (2026-12-29)
+
+- 编辑冲突时可以对比最新版并保留本地修改。工程备份按修订版本下载，新增素材与成片在下载时校验内容，旧工程仍可读取。取消任务后等待进程退出再释放工作台。保留 Remotion 专属的 Studio、浏览器和渲染设置。
+- Compare conflicting edits and preserve unsaved changes. Bind backups to revisions, verify new media on download and keep older projects readable. Wait for cancelled jobs to exit before releasing the workbench. Retain Remotion Studio, browser and rendering options.
+- 同步视频工作台的共享源码和回归测试。单独检出仓库时也会核对共享文件摘要。
+- Check vendored sources and regression tests against a shared manifest even in a standalone checkout.
+
 ## 0.14.2 (2026-12-29)
 
 - 升级共享更新组件至 0.2.14。在支持按包名筛选的 DSH 上，周期检查只读取受管插件，减少空闲时的主线程停顿。见 [dsh-suite#3](https://github.com/STARDUSTLC666/dsh-suite/issues/3)。

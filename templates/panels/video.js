@@ -43,7 +43,7 @@ function MediaDirectorConsole({
   const [stageView, setStageView] = useState('monitor');
   const showingVideo = !!render && stageView === 'mp4';
   const [scrubbing, setScrubbing] = useState(false);
-  const trackRef = useRef(null);
+  const trackRef = useRef(null), drag = useRef(null);
   const lastOutput = useRef(render?.id);
   useEffect(() => {
     if (render && render.id !== lastOutput.current && !stale) {
@@ -114,7 +114,8 @@ function MediaDirectorConsole({
   }
 
   function onTrackPointerDown(event) {
-    if (event.button !== undefined && event.button !== 0) return;
+    if ((event.button !== undefined && event.button !== 0) || drag.current !== null) return;
+    drag.current = event.pointerId;
     setPlaying(false);
     setScrubbing(true);
     try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch {}
@@ -122,12 +123,14 @@ function MediaDirectorConsole({
   }
 
   function onTrackPointerMove(event) {
-    if (!scrubbing) return;
+    if (drag.current !== event.pointerId) return;
     scrubFromClientX(event.clientX);
   }
 
   function onTrackPointerEnd(event) {
-    if (!scrubbing) return;
+    if (drag.current !== event.pointerId) return;
+    drag.current = null;
+    if (event.type === 'pointerup' && Number.isFinite(event.clientX)) scrubFromClientX(event.clientX);
     setScrubbing(false);
     try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch {}
   }
@@ -208,7 +211,7 @@ function MediaDirectorConsole({
             disabled: running,
             maxLength: 72,
             placeholder: t('输入视频标题…', 'Enter video title…'),
-            onChange: e => { setFields({ ...fields, title: e.target.value }); setDirty(true); },
+            onChange: e => { setFields({ title: e.target.value }); setDirty(true); },
           })),
         h('div', { className: 'media-strip-block' },
           h('span', { className: 'media-strip-label' }, t('画幅比例', 'Aspect ratio')),
@@ -220,7 +223,7 @@ function MediaDirectorConsole({
               'aria-pressed': fields.format === opt.id,
               title: opt.title,
               disabled: running,
-              onClick: () => { if (fields.format !== opt.id) { setFields({ ...fields, format: opt.id }); setDirty(true); } },
+              onClick: () => { if (fields.format !== opt.id) { setFields({ format: opt.id }); setDirty(true); } },
             }, h('span', { className: 'media-mech-led', 'aria-hidden': 'true' }), opt.label)))),
         h('div', { className: 'media-strip-block' },
           h('span', { className: 'media-strip-label' }, t('视觉模板', 'Template')),
@@ -231,7 +234,7 @@ function MediaDirectorConsole({
               className: 'media-tpl-pill',
               'aria-pressed': fields.template === row.id,
               disabled: running,
-              onClick: () => { if (fields.template !== row.id) { setFields({ ...fields, template: row.id }); setDirty(true); } },
+              onClick: () => { if (fields.template !== row.id) { setFields({ template: row.id }); setDirty(true); } },
             }, lang === 'en' ? row.en : row.zh)))),
         h('div', { className: 'media-strip-block' },
           h('div', { className: 'media-strip-row-head' },
@@ -243,7 +246,7 @@ function MediaDirectorConsole({
               className: 'media-step-key',
               disabled: running || duration <= 3,
               'aria-label': t('减少 1 秒', 'Decrease 1 second'),
-              onClick: () => { const next = Math.max(3, duration - 1); setDurationText(String(next)); setFields({ ...fields, duration: next }); setDirty(true); },
+              onClick: () => { const next = Math.max(3, duration - 1); setDurationText(String(next)); setFields({ duration: next }); setDirty(true); },
             }, '−'),
             h('input', {
               id: controlId + '-director-duration',
@@ -258,7 +261,7 @@ function MediaDirectorConsole({
                 const next = Number(e.target.value);
                 setDurationText(String(next));
                 setDurationTouched(true);
-                setFields({ ...fields, duration: next });
+                setFields({ duration: next });
                 setDirty(true);
               },
             }),
@@ -267,7 +270,7 @@ function MediaDirectorConsole({
               className: 'media-step-key',
               disabled: running || duration >= 30,
               'aria-label': t('增加 1 秒', 'Increase 1 second'),
-              onClick: () => { const next = Math.min(30, duration + 1); setDurationText(String(next)); setFields({ ...fields, duration: next }); setDirty(true); },
+              onClick: () => { const next = Math.min(30, duration + 1); setDurationText(String(next)); setFields({ duration: next }); setDirty(true); },
             }, '+'))),
         h('div', { className: 'media-strip-block' },
           h('div', { className: 'media-strip-inline-actions' },
@@ -293,7 +296,7 @@ function MediaDirectorConsole({
               placeholder: fields.template === 'slideshow' && scenes.length > 1
                 ? t('每张图片对应一页，正文每行对应一张图片…', 'Each image is one scene; one caption line per image…')
                 : t('输入正文，换行会保留在同一场景中…', 'Enter body text; line breaks stay in the same scene…'),
-              onChange: e => { setFields({ ...fields, body: e.target.value }); setDirty(true); },
+              onChange: e => { setFields({ body: e.target.value }); setDirty(true); },
             })) : null),
         slideshowWarning ? h(W.Status, { tone: 'warn' }, slideshowWarning) : null,
         h('div', { className: 'media-strip-actions' },
@@ -374,6 +377,7 @@ function MediaDirectorConsole({
           onPointerMove: onTrackPointerMove,
           onPointerUp: onTrackPointerEnd,
           onPointerCancel: onTrackPointerEnd,
+          onLostPointerCapture: onTrackPointerEnd,
           onKeyDown: e => {
             const step = { ArrowLeft: -0.5, ArrowDown: -0.5, ArrowRight: 0.5, ArrowUp: 0.5 }[e.key];
             if (step === undefined && e.key !== 'Home' && e.key !== 'End') return;
@@ -421,9 +425,12 @@ function MediaDirectorConsole({
 }
 
 function MediaEnvironment({ engine, environment, activeJob, job, busy, start, t }) {
+  const installed = engine === 'hyperframes' && environment.installed;
   return h('section', { className: 'media-environment card', 'data-dsh-card': '' },
-    h('h3', { 'data-dsh-serif': '' }, t('渲染环境', 'Render environment') + (environment.ready ? t(' · 已准备', ' · ready') : t(' · 首次需下载', ' · first download required'))),
-    h('p', { className: 'muted' }, t(environment?.hint, 'First use downloads the official CLI. ' + (engine === 'hyperframes' ? 'Windows uses the official rendering browser; other platforms reuse installed Chrome when available. FFmpeg and FFprobe must be in PATH.' : 'Downloads the official CLI and bundled chrome-headless-shell browser. Set REMOTION_BROWSER_EXECUTABLE to use a custom browser. Remotion retains its official license.'))),
+    h('h3', { 'data-dsh-serif': '' }, t('渲染环境', 'Render environment') + (environment.ready ? t(' · 已准备', ' · ready') : installed ? t(' · 待检查', ' · check required') : t(' · 首次需下载', ' · first download required'))),
+    h('p', { className: 'muted' }, t(environment?.hint, engine === 'hyperframes'
+      ? (installed ? 'Using the installed official CLI and GSAP. ' : 'First use downloads the official CLI. ') + 'Windows uses the official rendering browser. Other platforms reuse installed Chrome when available. Set HYPERFRAMES_BROWSER_PATH to use a local browser. FFmpeg and FFprobe must be in PATH.'
+      : 'First use downloads the official CLI and chrome-headless-shell. Set REMOTION_BROWSER_EXECUTABLE to use a local browser and skip the browser download. The Remotion license applies.')),
     engine === 'remotion' && h('p', null, h('a', { href: 'https://www.remotion.dev/license', target: '_blank', rel: 'noreferrer' }, t('查看 Remotion 使用许可证', 'Read the Remotion license'))),
     h(W.Button, { variant: 'primary', icon: 'refresh', 'aria-busy': activeJob && job?.kind === 'prepare' ? 'true' : undefined, disabled: busy || activeJob, onClick: () => start('prepare') }, environment?.ready ? t('重新检查 / 修复环境', 'Check / repair environment') : t('准备渲染环境', 'Prepare render environment')));
 }

@@ -92,7 +92,7 @@ node scripts/sync-skill-bundle.mjs
 node scripts/sync-skill-bundle.mjs --check
 ```
 
-Both suites compare shared source and regression tests to prevent drift. A standalone checkout skips only that cross-repository comparison. Tests cover invalid YAML, unreadable files, empty bodies, rejected/inactive registrations, file changes and repairs, disposal races and cleanup failures, without invoking video or speech services.
+The keys in `scripts/shared-source.json` define the shared files. Both test suites verify SHA-256 after normalizing CRLF, even without a sibling checkout. Review local changes in both repositories before syncing. Sync updates the manifest and overwrites the listed Remotion files. With only HyperFrames checked out, use `node scripts/sync-skill-bundle.mjs --refresh` to refresh its manifest. Sync both repositories and rebuild both packages before release. Tests cover invalid YAML, unreadable files, empty bodies, rejected/inactive registrations, file changes and repairs, disposal races and cleanup failures, without invoking video or speech services.
 
 ## License
 

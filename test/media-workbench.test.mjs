@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, stat, rm, symlink, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, stat, rm, symlink, readdir, realpath } from 'node:fs/promises'
 import { join, resolve, dirname, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { unzipSync } from 'fflate'
 import { MediaStore } from '../lib/media-store.js'
-import { MediaWorkbench, installMediaWorkbench } from '../lib/media-workbench.js'
+import { MediaWorkbench, installMediaWorkbench, installedHyperframes } from '../lib/media-workbench.js'
 import { projectSources, validateFields, MEDIA_VERSIONS } from '../lib/media-templates.js'
 const testRoot = dirname(fileURLToPath(import.meta.url))
 const fields = { template: 'title', title: '清晰交付', body: '编辑、预览、导出。', format: 'landscape', duration: 3 }
@@ -452,10 +452,13 @@ test('run() line-buffers chunked UTF-8 stdout, ignores trailing stderr in browse
   assert.ok(job.view.lines.includes('中文日志'), 'split UTF-8 chunks reconstruct cleanly')
   assert.equal(job.view.lines.some(l => l.includes('__DSH_BROWSER_PATH__=')), false)
 
-  const timedJob = { controller: new AbortController(), abortReason: 'timeout', view: { id: '00000000-0000-0000-0000-000000000002', kind: 'render', state: 'running', stage: '', lines: [] } }
-  const running = w.run(timedJob, process.execPath, ['-e', 'setInterval(()=>{},1000)'], root)
-  setTimeout(() => timedJob.controller.abort(), 30)
-  await assert.rejects(running, err => err.code === 'JOB_TIMEOUT' && /超时/.test(err.message))
+  // Abort a running child only after its first line. Directory setup can exceed a fixed delay under load.
+  w.logLine = (job, line) => { if (line === 'ready') job.controller.abort() }
+  for (const [abortReason, code, message] of [['timeout', 'JOB_TIMEOUT', /超时/], ['user', 'JOB_CANCELLED', /取消/]]) {
+    const runningJob = { controller: new AbortController(), abortReason, view: { id: '00000000-0000-0000-0000-000000000002', kind: 'render', state: 'running', stage: '', lines: [] } }
+    const running = w.run(runningJob, process.execPath, ['-e', "console.log('ready');setTimeout(()=>{},5000)"], root)
+    await assert.rejects(running, err => err.code === code && message.test(err.message))
+  }
 })
 
 test('HyperFrames pages use system font fallback without unresolved local font families', async t => {
@@ -644,4 +647,82 @@ test('trashCorrupted exposes corruptedProjects in list, refuses healthy projects
   assert.equal(after.value.corruptedCount, undefined)
   assert.equal(after.value.corruptedProjects, undefined)
   assert.deepEqual(after.value.projects.map(p => p.id), [healthy.id])
+})
+
+async function localHyperframes(root) {
+  const anchor = join(root, 'host/node_modules/dsh-hyperframes/lib/index.js')
+  const pkg = join(root, 'host/node_modules/hyperframes')
+  const manifest = join(pkg, 'package.json')
+  const cli = join(pkg, 'bin/hyperframes.mjs')
+  const gsap = join(pkg, 'dist/vendor/npm/gsap@' + MEDIA_VERSIONS.gsap + '/dist/gsap.min.js')
+  await mkdir(dirname(cli), { recursive: true })
+  await mkdir(dirname(gsap), { recursive: true })
+  await writeFile(manifest, JSON.stringify({ name: 'hyperframes', version: MEDIA_VERSIONS.hyperframes }))
+  await writeFile(cli, '/* local CLI */')
+  await writeFile(gsap, '/* carried gsap */')
+  return { anchor, pkg, manifest, cli, gsap }
+}
+
+test('only resolve a complete local HyperFrames installation at the pinned version', async t => {
+  const { root } = await fixture(t, 'hyperframes')
+  const { anchor, pkg, manifest, cli, gsap } = await localHyperframes(root)
+  assert.equal(installedHyperframes(anchor), await realpath(pkg))
+  await writeFile(manifest, JSON.stringify({ name: 'hyperframes', version: '0.0.1' }))
+  assert.equal(installedHyperframes(anchor), null)
+  await writeFile(manifest, JSON.stringify({ name: 'another-package', version: MEDIA_VERSIONS.hyperframes }))
+  assert.equal(installedHyperframes(anchor), null)
+  await writeFile(manifest, JSON.stringify({ name: 'hyperframes', version: MEDIA_VERSIONS.hyperframes }))
+  await rm(cli)
+  assert.equal(installedHyperframes(anchor), null)
+  await writeFile(cli, '/* restored CLI */')
+  await writeFile(gsap, '')
+  assert.equal(installedHyperframes(anchor), null)
+  await rm(gsap)
+  assert.equal(installedHyperframes(anchor), null)
+  await mkdir(gsap)
+  assert.equal(installedHyperframes(anchor), null)
+})
+
+test('prepare and render with the installed CLI without exposing host modules in the project', async t => {
+  const { root, store } = await fixture(t, 'hyperframes')
+  const { anchor, pkg, gsap } = await localHyperframes(root)
+  const installed = installedHyperframes(anchor)
+  assert.equal(installed, await realpath(pkg))
+  const w = new MediaWorkbench('hyperframes', root, { installed }); t.after(() => w.dispose())
+  const browser = join(root, 'configured-browser.exe'); await writeFile(browser, 'fixture executable')
+  const before = process.env.HYPERFRAMES_BROWSER_PATH; process.env.HYPERFRAMES_BROWSER_PATH = browser
+  t.after(() => { if (before === undefined) delete process.env.HYPERFRAMES_BROWSER_PATH; else process.env.HYPERFRAMES_BROWSER_PATH = before })
+  const calls = [], seen = {}
+  w.run = async (_job, file, args, cwd) => {
+    calls.push([file, args])
+    if (args[1] === 'init') await mkdir(args[2], { recursive: true })
+    if (args[1] === 'lint') {
+      seen.gsap = await readFile(join(cwd, 'vendor/gsap.min.js'), 'utf8')
+      seen.entries = await readdir(cwd)
+    }
+    if (args[3] === 'render') {
+      seen.renderer = args[2]
+      await writeFile(args[args.indexOf('--output') + 1], Buffer.concat([Buffer.from('0000ftyp'), Buffer.alloc(100)]))
+    }
+  }
+  const job = await w.start('prepare'), result = await finished(w, job.id)
+  assert.equal(result.state, 'done', JSON.stringify(result))
+  assert.equal(calls.some(([, args]) => args.includes('install')), false, 'no npm install')
+  assert.ok(calls.some(([, args]) => args[0] === join(installed, 'bin/hyperframes.mjs') && args[1] === '--version'), 'checks the installed CLI')
+  const env = await w.environment()
+  assert.deepEqual([env.ready, env.installed], [true, true])
+  assert.deepEqual(await readdir(w.runtime), ['ready.json'])
+  assert.deepEqual(calls.slice(0, 2).map(([file]) => file), ['ffmpeg', 'ffprobe'])
+  const stamp = JSON.parse(await readFile(join(w.runtime, 'ready.json'), 'utf8'))
+  await writeFile(join(w.runtime, 'ready.json'), JSON.stringify({ ...stamp, installed: false }))
+  assert.equal((await w.environment()).ready, false, 'a different CLI requires a fresh environment check')
+  await writeFile(join(w.runtime, 'ready.json'), JSON.stringify(stamp))
+  const p = await store.create(fields), render = await w.start('render', p.id, p.revision), end = await finished(w, render.id)
+  const init = calls.find(([, args]) => args[1] === 'init')
+  assert.equal(end.state, 'done', JSON.stringify(end))
+  assert.equal(init[1][0], join(installed, 'bin/hyperframes.mjs'))
+  assert.equal(seen.renderer, init[1][0])
+  assert.equal(seen.gsap, '/* carried gsap */')
+  assert.equal(seen.entries.includes('node_modules'), false)
+  assert.equal(await readFile(gsap, 'utf8'), seen.gsap, 'cleanup keeps the original installation intact')
 })

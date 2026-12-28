@@ -1,10 +1,10 @@
 /** Original managed templates. Visual identity: templates/DESIGN.md. */
 export type MediaEngine = 'hyperframes' | 'remotion'
-export interface MediaAsset { id: string; name: string; file: string; kind: 'image' | 'audio' | 'video'; bytes: number }
+export interface MediaAsset { id: string; name: string; file: string; kind: 'image' | 'audio' | 'video'; bytes: number; sha256?: string }
 export interface MediaFields { template: string; title: string; body: string; format: string; duration: number }
 export interface MediaProject extends MediaFields {
   id: string; revision: number; updated: string; assets: MediaAsset[]
-  renders: Array<{ id: string; revision: number; bytes: number; created: string }>
+  renders: Array<{ id: string; revision: number; bytes: number; sha256?: string; created: string }>
 }
 export class MediaError extends Error {
   constructor(message: string, readonly code: string, readonly status = 400) {

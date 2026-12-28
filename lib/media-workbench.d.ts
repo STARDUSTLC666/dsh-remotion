@@ -12,6 +12,8 @@ interface MediaJob {
     url?: string;
     output?: string;
 }
+/** Resolve from the plugin, never from the currently open video project. */
+export declare function installedHyperframes(from?: string): string | null;
 export declare class MediaWorkbench {
     readonly engine: MediaEngine;
     readonly store: MediaStore;
@@ -20,10 +22,14 @@ export declare class MediaWorkbench {
     private jobs;
     private starting;
     private disposed;
+    /** Optional preinstalled HyperFrames package, including its pinned copy of GSAP. */
+    readonly installed: string | null;
     constructor(engine: MediaEngine, root?: string, options?: {
         trashPath?: TrashPathFn;
         trashPaths?: TrashPathsFn;
+        installed?: string | null;
     });
+    private packageDir;
     private explicitBrowserEnv;
     private setStage;
     private safeRemoveRunDir;
@@ -34,6 +40,7 @@ export declare class MediaWorkbench {
         version: string;
         node: string;
         hint: string;
+        installed: boolean;
     }>;
     job(id: string): MediaJob;
     private logLine;
@@ -45,7 +52,7 @@ export declare class MediaWorkbench {
     private execute;
     cancel(id: string): MediaJob;
     dispose(): void;
-    private guard;
+    private readonly downloads;
     fetch(request: Request): Promise<Response>;
 }
 export declare function installMediaWorkbench(ctx: any, engine: MediaEngine): MediaWorkbench;

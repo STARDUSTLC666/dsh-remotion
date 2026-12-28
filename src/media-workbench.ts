@@ -1,7 +1,9 @@
+import { checkMediaOrigin, DownloadChecks, finishRejectedPost, readMediaUpload } from './media-transfer.js'
 import { randomUUID } from 'node:crypto'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile, stat, lstat, symlink, copyFile, open, unlink, realpath, rm } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { mkdir, readFile, readdir, rename, writeFile, stat, lstat, symlink, copyFile, open, unlink, realpath, rm } from 'node:fs/promises'
 import { cpus } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
 import { createServer } from 'node:net'
@@ -13,7 +15,7 @@ import { MediaStore, mediaId, MediaConflict, type TrashPathFn, type TrashPathsFn
 import { MediaError, MEDIA_VERSIONS, MEDIA_TEMPLATES, projectSources, type MediaEngine, type MediaProject } from './media-templates.js'
 import { resolveNpmCli } from './npm-cli.js'
 import { cleanMediaLog } from './media-log.js'
-import { readBoundedJson, waitForPreview } from './media-runtime.js'
+import { inspectRender, readBoundedJson, waitForPreview } from './media-runtime.js'
 
 type AbortReason = 'user' | 'timeout' | 'startup-timeout' | 'lock-lost' | 'dispose'
 interface MediaJob {
@@ -29,9 +31,14 @@ interface MediaJob {
   output?: string
 }
 interface RunningJob { view: MediaJob; controller: AbortController; child?: ChildProcess; abortReason?: AbortReason }
+function abortError(reason?: AbortReason): MediaError {
+  if (reason === 'timeout') return new MediaError('任务执行超时，已自动停止；工程已保留。', 'JOB_TIMEOUT')
+  if (reason === 'startup-timeout') return new MediaError('官方预览启动超时（90 秒），请查看运行记录后重试。', 'PREVIEW_TIMEOUT')
+  if (reason === 'lock-lost') return new MediaError('运行锁失效，任务已安全停止；工程已保留。', 'LOCK_LOST')
+  return new MediaError('操作已取消。', 'JOB_CANCELLED')
+}
 const mime: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', mp4: 'video/mp4' }
 const PRECOMPRESSED_ASSET_RE = /\.(?:png|jpg|webp|mp3|m4a|mp4)$/i
-const RUN_INTERMEDIATES = ['public', 'src', 'compositions', 'vendor', 'node_modules', 'loopback.cjs', 'index.html', 'package.json', 'data.json', 'project.json', 'meta.json', 'hyperframes.json', 'DESIGN.md', 'README.md', 'setup.mjs']
 const BROWSER_PATH_MARKER = '__DSH_BROWSER_PATH__='
 const clean = cleanMediaLog
 const errorMessage = (e: unknown) => clean(e instanceof Error ? e.message : String(e))
@@ -61,14 +68,42 @@ async function freePort(): Promise<number> {
 /** Restrict all servers in our renderer child to loopback using Node's public API. */
 const LOOPBACK = `const net=require('node:net');const listen=net.Server.prototype.listen;net.Server.prototype.listen=function(...args){if(args[0]&&typeof args[0]==='object'&&'port'in args[0])args[0]={...args[0],host:'127.0.0.1'};else if(typeof args[0]==='number'){if(typeof args[1]==='string')args[1]='127.0.0.1';else args.splice(1,0,'127.0.0.1')}return listen.apply(this,args)};\n`
 
+const HYPERFRAMES_CLI = 'bin/hyperframes.mjs'
+const CARRIED_GSAP = 'dist/vendor/npm/gsap@' + MEDIA_VERSIONS.gsap + '/dist/gsap.min.js'
+
+/** Resolve from the plugin, never from the currently open video project. */
+export function installedHyperframes(from = import.meta.url): string | null {
+  try {
+    const path = createRequire(from).resolve('hyperframes/package.json')
+    const pkg = JSON.parse(readFileSync(path, 'utf8'))
+    if (pkg.name !== 'hyperframes' || pkg.version !== MEDIA_VERSIONS.hyperframes) return null
+    const dir = dirname(path)
+    for (const file of [HYPERFRAMES_CLI, CARRIED_GSAP]) {
+      const info = statSync(join(dir, file))
+      if (!info.isFile() || !info.size) return null
+    }
+    return dir
+  } catch { return null }
+}
+
 export class MediaWorkbench {
   readonly store: MediaStore
   readonly route: string
   readonly runtime: string
   private jobs = new Map<string, RunningJob>()
-  private starting = new Set<MediaJob['kind']>()
+  private starting = false
   private disposed = false
-  constructor(readonly engine: MediaEngine, root?: string, options?: { trashPath?: TrashPathFn; trashPaths?: TrashPathsFn }) { this.store = new MediaStore(engine, root, options); this.route = '/api/dsh-' + engine + '/workbench'; this.runtime = join(this.store.root, 'runtime') }
+  /** Optional preinstalled HyperFrames package, including its pinned copy of GSAP. */
+  readonly installed: string | null
+  constructor(readonly engine: MediaEngine, root?: string, options?: { trashPath?: TrashPathFn; trashPaths?: TrashPathsFn; installed?: string | null }) {
+    this.store = new MediaStore(engine, root, options)
+    this.route = '/api/dsh-' + engine + '/workbench'
+    this.runtime = join(this.store.root, 'runtime')
+    this.installed = engine === 'hyperframes' ? options?.installed ?? null : null
+  }
+  private packageDir(): string {
+    return this.installed ?? join(this.runtime, 'node_modules', this.engine === 'hyperframes' ? 'hyperframes' : '@remotion/cli')
+  }
   private explicitBrowserEnv(): string {
     return (this.engine === 'hyperframes' ? process.env.HYPERFRAMES_BROWSER_PATH : process.env.REMOTION_BROWSER_EXECUTABLE)?.trim() || ''
   }
@@ -79,6 +114,7 @@ export class MediaWorkbench {
   private async safeRemoveRunDir(projectDir: string, runId: string): Promise<void> {
     try {
       const target = join(projectDir, 'runs', mediaId(runId))
+      if ((await lstat(dirname(target))).isSymbolicLink()) return
       const info = await lstat(target).catch(() => null)
       if (!info || info.isSymbolicLink()) return
       await this.store.checkPath(target)
@@ -86,7 +122,16 @@ export class MediaWorkbench {
     } catch { /* best-effort cleanup of owned run directories */ }
   }
   private async pruneRunWorkdir(runDir: string): Promise<void> {
-    await Promise.all(RUN_INTERMEDIATES.map(name => rm(join(runDir, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 40 }).catch(() => {})))
+    // A fresh UUID directory belongs exclusively to this renderer invocation.
+    // CLI versions may add their own caches and frame directories.
+    try {
+      if ((await lstat(dirname(runDir))).isSymbolicLink() || (await lstat(runDir)).isSymbolicLink()) return
+      await this.store.checkPath(runDir)
+      const files = await readdir(runDir)
+      for (const name of files) {
+        if (name !== 'final.mp4') await rm(join(runDir, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 40 }).catch(() => {})
+      }
+    } catch { /* failure to prune must not invalidate a committed output */ }
   }
   private async browserFile(value: unknown): Promise<string> {
     if (typeof value !== 'string' || !value.trim()) throw new MediaError('请重新准备渲染环境，浏览器路径尚未验证。', 'BROWSER_UNVERIFIED')
@@ -98,18 +143,18 @@ export class MediaWorkbench {
     if (!(await stat(file)).isFile()) throw new MediaError('浏览器文件不存在，请重新准备环境。', 'BROWSER_MISSING')
     return file
   }
-  async environment(): Promise<{ ready: boolean; version: string; node: string; hint: string }> {
+  async environment(): Promise<{ ready: boolean; version: string; node: string; hint: string; installed: boolean }> {
     const version = MEDIA_VERSIONS[this.engine]
     let ready = false
     try {
-      const pkg = JSON.parse(await readFile(join(this.runtime, 'node_modules', this.engine === 'hyperframes' ? 'hyperframes' : '@remotion/cli', 'package.json'), 'utf8'))
+      const pkg = JSON.parse(await readFile(join(this.packageDir(), 'package.json'), 'utf8'))
       const stamp = JSON.parse(await readFile(join(this.runtime, 'ready.json'), 'utf8'))
       const file = await this.browserFile(stamp.browserPath)
       const explicit = this.explicitBrowserEnv()
       const configured = explicit ? await realpath(explicit).catch(() => '') : ''
-      ready = pkg.version === version && stamp.version === version && (this.engine !== 'hyperframes' || (stamp.prerequisites === 2 && (process.platform !== 'win32' || /^chrome-headless-shell\.exe$/i.test(basename(file)) || configured === file)))
+      ready = !!stamp.installed === !!this.installed && pkg.version === version && stamp.version === version && (this.engine !== 'hyperframes' || (stamp.prerequisites === 2 && (process.platform !== 'win32' || /^chrome-headless-shell\.exe$/i.test(basename(file)) || configured === file)))
     } catch {}
-    return { ready, version, node: process.version, hint: this.engine === 'hyperframes' ? '首次下载官方 CLI；Windows 使用官方专用渲染浏览器，其他系统优先复用 Chrome。还需 PATH 中的 FFmpeg 和 FFprobe。可用 HYPERFRAMES_BROWSER_PATH 指定已有浏览器；下载代理沿用系统设置；浏览器下载受限时可先手动安装。' : '首次下载官方 CLI 与官方专用渲染浏览器（chrome-headless-shell）。可用 REMOTION_BROWSER_EXECUTABLE 指定本机浏览器。Remotion 使用官方许可证：https://www.remotion.dev/license' }
+    return { ready, version, node: process.version, installed: !!this.installed, hint: this.engine === 'hyperframes' ? (this.installed ? '已找到匹配版本的官方 CLI 和 GSAP，无需重复下载。' : '首次下载官方 CLI；') + 'Windows 使用官方专用渲染浏览器，其他系统优先复用 Chrome。还需 PATH 中的 FFmpeg 和 FFprobe。可用 HYPERFRAMES_BROWSER_PATH 指定已有浏览器；下载代理沿用系统设置；浏览器下载受限时可先手动安装。' : '首次下载官方 CLI 与官方专用渲染浏览器（chrome-headless-shell）。可用 REMOTION_BROWSER_EXECUTABLE 指定本机浏览器。Remotion 使用官方许可证：https://www.remotion.dev/license' }
   }
   job(id: string): MediaJob { const job = this.jobs.get(mediaId(id)); if (!job) throw new MediaError('任务不存在或 DSH 已重启。工程仍保留，请检查成品后重新操作。', 'JOB_NOT_FOUND'); return structuredClone(job.view) }
   private logLine(job: RunningJob, rawLine: string, truncated = false): void {
@@ -124,9 +169,15 @@ export class MediaWorkbench {
     for (const line of text.split(/[\r\n]+/).filter(Boolean)) this.logLine(job, line)
   }
   private stopChild(job: RunningJob): void {
-    const child = job.child; if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
-    if (process.platform === 'win32') execFile(join(process.env.SystemRoot || 'C:/Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
-    else { try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') } }
+    const child = job.child; if (!child?.pid) return
+    const alive = () => child.exitCode === null && child.signalCode === null
+    if (process.platform === 'win32') {
+      if (alive()) execFile(join(process.env.SystemRoot || 'C:/Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, error => { if (error && alive()) child.kill('SIGKILL') })
+    } else {
+      // A CLI can exit while its workers still own the output pipes. The
+      // detached process group remains live until those workers have stopped.
+      try { process.kill(-child.pid, 'SIGKILL') } catch { if (alive()) child.kill('SIGKILL') }
+    }
   }
   private async run(job: RunningJob, file: string, args: string[], cwd: string, environment: NodeJS.ProcessEnv = {}, options: { captureStdout?: boolean } = {}): Promise<string> {
     job.controller.signal.throwIfAborted()
@@ -206,16 +257,14 @@ export class MediaWorkbench {
         job.controller.signal.removeEventListener('abort', abort)
         if (job.child === child) job.child = undefined
       }
-      child.once('error', e => { finish(); reject(e) })
+      let childError: Error | undefined
+      child.once('error', e => { childError = e })
       child.once('close', code => {
         finish()
+        if (childError) { reject(childError); return }
         if (outputError) { reject(outputError); return }
         if (job.controller.signal.aborted) {
-          const reason = job.abortReason
-          if (reason === 'timeout') reject(new MediaError('任务执行超时，已自动停止；工程已保留。', 'JOB_TIMEOUT'))
-          else if (reason === 'startup-timeout') reject(new MediaError('官方预览启动超时（90 秒），请查看运行记录后重试。', 'PREVIEW_TIMEOUT'))
-          else if (reason === 'lock-lost') reject(new MediaError('运行锁失效，任务已安全停止；工程已保留。', 'LOCK_LOST'))
-          else reject(new MediaError('操作已取消。', 'JOB_CANCELLED'))
+          reject(abortError(job.abortReason))
         } else if (code !== 0) {
           const useful = job.view.lines.filter(line => /^(?:\w*Error:|npm error)|\b(?:ENOENT|EACCES|ECONNRESET)\b|Unknown flag|Failed to |DevTools remote debugging/.test(line))
           reject(new MediaError(`官方 ${this.engine} 命令未完成（退出码 ${code}）。\n` + (useful.length ? useful.slice(0, 3) : job.view.lines.slice(-5)).join('\n'), 'CLI_FAILED'))
@@ -223,15 +272,15 @@ export class MediaWorkbench {
       })
     })
   }
-  private cli(): string { return join(this.runtime, 'node_modules', this.engine === 'hyperframes' ? 'hyperframes/bin/hyperframes.mjs' : '@remotion/cli/remotion-cli.js') }
+  private cli(): string { return join(this.packageDir(), this.engine === 'hyperframes' ? HYPERFRAMES_CLI : 'remotion-cli.js') }
   async start(kind: MediaJob['kind'], id?: string, revision?: unknown): Promise<MediaJob> {
     if (this.disposed) throw new MediaError('插件已卸载，请重新加载。', 'PLUGIN_DISPOSED')
-    const conflicts = (other: MediaJob['kind']) => other === kind || other === 'prepare' || kind === 'prepare'
-    if ([...this.starting].some(conflicts) || [...this.jobs.values()].some(j => j.view.state === 'running' && conflicts(j.view.kind))) throw new MediaError('已有同类任务运行，请等待完成或明确取消。', 'JOB_CONFLICT', 409)
+    // All three commands hold the same cross-process workbench-slot lock.
+    if (this.starting || [...this.jobs.values()].some(j => j.view.state === 'running')) throw new MediaError('已有同类任务运行或工作台正忙，请先停止预览或等待当前任务完成。', 'JOB_CONFLICT', 409)
     // Reserve before asynchronous checks so competing requests cannot both start.
-    this.starting.add(kind)
+    this.starting = true
     try {
-      if (kind !== 'prepare' && !(await this.environment()).ready) throw new MediaError('请先点击“准备渲染环境”，完成首次下载。', 'ENV_NOT_READY')
+      if (kind !== 'prepare' && !(await this.environment()).ready) throw new MediaError('请先点击“准备渲染环境”并等待检查完成。', 'ENV_NOT_READY')
       const snapshot = kind === 'prepare' ? undefined : await this.store.snapshot(mediaId(id), revision)
       if (snapshot) projectSources(snapshot.project, this.engine)
       if (this.disposed) throw new MediaError('插件已卸载，请重新加载。', 'PLUGIN_DISPOSED')
@@ -242,7 +291,7 @@ export class MediaWorkbench {
           projectId: snapshot?.project.id,
           revision: snapshot?.project.revision,
           state: 'running',
-          stage: kind === 'prepare' ? '下载环境' : '准备修订快照',
+          stage: kind === 'prepare' ? '准备渲染环境' : '准备修订快照',
           stageCode: kind === 'prepare' ? 'init' : 'snapshot',
           lines: [],
         },
@@ -252,7 +301,7 @@ export class MediaWorkbench {
       this.jobs.set(job.view.id, job)
       void this.execute(job, snapshot)
       return structuredClone(job.view)
-    } finally { this.starting.delete(kind) }
+    } finally { this.starting = false }
   }
   private async execute(job: RunningJob, snapshot?: { project: MediaProject; assets: Map<string, Buffer> }): Promise<void> {
     let unlock: (() => Promise<void>) | undefined
@@ -261,21 +310,28 @@ export class MediaWorkbench {
     let finalState: MediaJob['state'] = 'failed'
     let finalStageCode = 'failed'
     let finalStage = '任务未完成'
+    const signal = job.controller.signal
     const timeout = setTimeout(() => { job.abortReason ??= 'timeout'; job.controller.abort() }, job.view.kind === 'preview' ? 30 * 60000 : 20 * 60000); timeout.unref()
     try {
       await this.store.init(); await mkdir(this.runtime, { recursive: true })
+      signal.throwIfAborted()
+      await this.store.checkPath(this.runtime)
       const slot = join(this.store.root, 'workbench-slot'); await mkdir(slot, { recursive: true })
       unlock = await lockfile.lock(slot, { retries: 0, stale: 30000, update: 10000, onCompromised: () => { job.abortReason ??= 'lock-lost'; job.controller.abort() } })
+      signal.throwIfAborted()
       if (job.view.kind === 'prepare') {
-        await unlink(join(this.runtime, 'ready.json')).catch(() => {})
+        const stamp = join(this.runtime, 'ready.json')
+        await unlink(stamp).catch(e => { if (e.code !== 'ENOENT') throw e })
         if (this.engine === 'hyperframes') {
           this.setStage(job, 'ffmpeg', '检查 FFmpeg'); await this.run(job, 'ffmpeg', ['-version'], this.runtime)
           this.setStage(job, 'ffprobe', '检查 FFprobe'); await this.run(job, 'ffprobe', ['-version'], this.runtime)
         }
-        const dependencies = this.engine === 'hyperframes' ? { hyperframes: MEDIA_VERSIONS.hyperframes, gsap: MEDIA_VERSIONS.gsap } : { '@remotion/cli': MEDIA_VERSIONS.remotion, remotion: MEDIA_VERSIONS.remotion, react: '18.3.1', 'react-dom': '18.3.1' }
-        await writeFile(join(this.runtime, 'package.json'), JSON.stringify({ private: true, dependencies }))
-        this.setStage(job, 'install', '下载官方依赖')
-        await this.run(job, process.execPath, [resolveNpmCli(), 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org'], this.runtime)
+        if (!this.installed) {
+          const dependencies = this.engine === 'hyperframes' ? { hyperframes: MEDIA_VERSIONS.hyperframes, gsap: MEDIA_VERSIONS.gsap } : { '@remotion/cli': MEDIA_VERSIONS.remotion, remotion: MEDIA_VERSIONS.remotion, react: '18.3.1', 'react-dom': '18.3.1' }
+          await writeFile(join(this.runtime, 'package.json'), JSON.stringify({ private: true, dependencies }))
+          this.setStage(job, 'install', '下载官方依赖')
+          await this.run(job, process.execPath, [resolveNpmCli(), 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org'], this.runtime)
+        }
         this.setStage(job, 'verify-cli', '检查官方环境')
         await this.run(job, process.execPath, [this.cli(), ...(this.engine === 'hyperframes' ? ['--version'] : ['versions'])], this.runtime)
         this.setStage(job, 'browser', '检查或下载 Chrome')
@@ -285,7 +341,7 @@ export class MediaWorkbench {
           if (configured) {
             // An explicit operator path is validated before use, never downloaded over.
             resolvedBrowser = await this.browserFile(configured)
-            job.view.lines.push(resolvedBrowser)
+            this.logLine(job, resolvedBrowser)
           } else {
             let available = ''
             try {
@@ -307,7 +363,7 @@ export class MediaWorkbench {
           const configured = this.explicitBrowserEnv()
           if (configured) {
             resolvedBrowser = await this.browserFile(configured)
-            job.view.lines.push(resolvedBrowser)
+            this.logLine(job, resolvedBrowser)
           } else {
             const out = (await this.run(job, process.execPath, ['-e', "require('@remotion/renderer').ensureBrowser({logLevel:'error',browserExecutable:null}).then(v=>console.log('" + BROWSER_PATH_MARKER + "'+require('node:fs').realpathSync(v.path))).catch(e=>{console.error(e.message);process.exitCode=1})"], this.runtime, {}, { captureStdout: true })) ?? ''
             const markerLine = out.split(/\r?\n/).find(line => line.startsWith(BROWSER_PATH_MARKER))
@@ -315,39 +371,61 @@ export class MediaWorkbench {
           }
         }
         const browserPath = await this.browserFile(resolvedBrowser)
-        await writeFile(join(this.runtime, 'ready.json'), JSON.stringify({ version: MEDIA_VERSIONS[this.engine], browserPath, ...(this.engine === 'hyperframes' ? { prerequisites: 2 } : {}) }))
+        signal.throwIfAborted()
+        const temp = join(this.runtime, job.view.id + '.tmp')
+        try {
+          await writeFile(temp, JSON.stringify({ version: MEDIA_VERSIONS[this.engine], browserPath, ...(this.engine === 'hyperframes' ? { prerequisites: 2, installed: !!this.installed } : {}) }), { flag: 'wx', mode: 0o600 })
+          signal.throwIfAborted()
+          await rename(temp, stamp)
+        } finally { await unlink(temp).catch(() => {}) }
       } else if (snapshot) {
+        // A second instance may have invalidated the stamp after start().
+        if (!(await this.environment()).ready) throw new MediaError('渲染环境已变化，请重新准备。', 'ENV_NOT_READY')
+        signal.throwIfAborted()
         const p = snapshot.project
         projectDir = await this.store.path(p.id)
         const dir = join(projectDir, 'runs', job.view.id)
         runDir = dir
         await mkdir(dirname(dir), { recursive: true })
+        if ((await lstat(dirname(dir))).isSymbolicLink()) throw new MediaError('运行目录不能是符号链接。', 'STORAGE_UNSAFE')
+        await this.store.checkPath(dirname(dir))
         if (this.engine === 'hyperframes') await this.run(job, process.execPath, [this.cli(), 'init', dir, '--example', 'blank', '--non-interactive', '--skip-transcribe'], dirname(dir))
         await mkdir(join(dir, 'public/assets'), { recursive: true })
-        for (const [file, bytes] of snapshot.assets) await writeFile(join(dir, 'public/assets', file), bytes, { flag: 'wx' })
-        for (const [file, content] of Object.entries(projectSources(p, this.engine))) { await mkdir(dirname(join(dir, file)), { recursive: true }); await writeFile(join(dir, file), content) }
+        for (const [file, bytes] of snapshot.assets) await writeFile(join(dir, 'public/assets', file), bytes, { flag: 'wx', signal })
+        for (const [file, content] of Object.entries(projectSources(snapshot.project, this.engine))) { await mkdir(dirname(join(dir, file)), { recursive: true }); await writeFile(join(dir, file), content, { signal }) }
         if (this.engine === 'hyperframes') await writeFile(join(dir, 'meta.json'), JSON.stringify({ id: job.view.id, name: p.title, createdAt: p.updated }))
         await writeFile(join(dir, 'loopback.cjs'), LOOPBACK)
-        await symlink(join(this.runtime, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
-        if (this.engine === 'hyperframes') { await mkdir(join(dir, 'vendor'), { recursive: true }); await copyFile(join(this.runtime, 'node_modules/gsap/dist/gsap.min.js'), join(dir, 'vendor/gsap.min.js')) }
+        // A shared host installation can contain unrelated plugins. Use the CLI by
+        // absolute path and copy GSAP without linking that whole tree into a preview.
+        if (!this.installed) await symlink(join(this.runtime, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+        if (this.engine === 'hyperframes') {
+          const gsap = this.installed ? join(this.installed, CARRIED_GSAP) : join(this.runtime, 'node_modules/gsap/dist/gsap.min.js')
+          await mkdir(join(dir, 'vendor'), { recursive: true })
+          await copyFile(gsap, join(dir, 'vendor/gsap.min.js'))
+        }
         if (job.view.kind === 'preview') {
           const port = await freePort(), url = `http://127.0.0.1:${port}/`
           this.setStage(job, 'preview-start', '启动官方预览')
           const args = this.engine === 'hyperframes' ? ['preview', '.', '--port', String(port), '--no-open', '--foreground'] : ['studio', 'src/index.jsx', '--port', String(port), '--no-open', '--ipv4', '--disable-ask-ai']
-          let exited = false
-          const running = this.run(job, process.execPath, ['--require', join(dir, 'loopback.cjs'), this.cli(), ...args], dir).finally(() => { exited = true })
+          const exited = new AbortController()
+          const running = this.run(job, process.execPath, ['--require', join(dir, 'loopback.cjs'), this.cli(), ...args], dir).finally(() => { exited.abort() })
           // Poll the actual server; a chosen port or spawned process is not readiness.
           const poll = async () => {
-            const ready = await waitForPreview(url, job.controller.signal, () => exited)
-            if (ready) {
+            const ready = await waitForPreview(url, AbortSignal.any([signal, exited.signal]), () => exited.signal.aborted)
+            if (ready && !signal.aborted && !exited.signal.aborted) {
               job.view.url = this.engine === 'hyperframes' ? url + '#project/' + job.view.id : url
               this.setStage(job, 'preview-ready', '官方预览已就绪')
-            } else if (!exited && !job.controller.signal.aborted) {
+            } else if (!exited.signal.aborted && !signal.aborted) {
               job.abortReason ??= 'startup-timeout'
               job.controller.abort()
             }
           }
-          await Promise.all([running, poll()])
+          // Poll cancellation can settle before the server drops its handles.
+          // Never release the run directory or slot until both have settled.
+          const [server] = await Promise.allSettled([running, poll()])
+          if (server.status === 'rejected') throw server.reason
+          signal.throwIfAborted()
+          if (!job.view.url) throw new MediaError('官方预览在就绪前退出，请查看运行记录后重试。', 'PREVIEW_EXITED')
         } else {
           if (this.engine === 'hyperframes') { this.setStage(job, 'lint', '检查合成'); await this.run(job, process.execPath, [this.cli(), 'lint', '.', '--json'], dir) }
           this.setStage(job, 'render', '渲染 MP4')
@@ -359,15 +437,14 @@ export class MediaWorkbench {
             ? ['render', '.', '--output', output, '--fps', '24', '--quality', 'draft', '--workers', '1', '--strict', '--no-best-effort', '--no-browser-gpu']
             : ['render', 'src/index.jsx', 'ManagedVideo', output, '--codec', 'h264', '--concurrency', String(remotionConcurrency()), '--browser-executable', browserPath, '--chrome-mode', chromeMode]
           await this.run(job, process.execPath, ['--require', join(dir, 'loopback.cjs'), this.cli(), ...args], dir, this.engine === 'hyperframes' ? { HYPERFRAMES_BROWSER_PATH: browserPath } : {})
-          const bytes = (await stat(output)).size
-          if (bytes < 100 || bytes > 200 * 1024 * 1024) throw new MediaError('MP4 输出为空或超过 200 MB，请检查运行记录。原工程已保留。', 'OUTPUT_INVALID')
-          const handle = await open(output, 'r'), header = Buffer.alloc(12)
-          try { await handle.read(header, 0, 12, 0) } finally { await handle.close() }
-          if (header.toString('ascii', 4, 8) !== 'ftyp') throw new MediaError('渲染器输出不是 MP4 文件，原工程已保留。', 'OUTPUT_INVALID')
-          job.controller.signal.throwIfAborted()
+          await this.store.checkPath(output)
+          const { bytes, sha256 } = await inspectRender(output, signal)
+          signal.throwIfAborted()
           let evictedIds: string[] = []
           await this.store.edit(p.id, undefined, current => {
-            const next = [{ id: job.view.id, revision: p.revision, bytes, created: new Date().toISOString() }, ...current.renders]
+            // Cancellation may have arrived while waiting for the project lock.
+            signal.throwIfAborted()
+            const next = [{ id: job.view.id, revision: p.revision, bytes, sha256, created: new Date().toISOString() }, ...current.renders]
             const kept = new Set(next.slice(0, 5).map(r => r.id))
             evictedIds = next.slice(5).map(r => r.id).filter(id => !kept.has(id))
             current.renders = next.slice(0, 5)
@@ -377,12 +454,14 @@ export class MediaWorkbench {
           for (const oldId of evictedIds) await this.safeRemoveRunDir(projectDir, oldId)
         }
       }
-      const userCancelled = job.controller.signal.aborted && (job.abortReason === 'user' || job.abortReason === 'dispose' || !job.abortReason)
-      finalState = userCancelled ? 'cancelled' : 'done'
-      finalStageCode = userCancelled ? 'cancelled' : 'done'
-      finalStage = userCancelled ? '已取消' : '已完成'
+      // Once the receipt/stamp has committed, cancellation during cleanup
+      // must not contradict the persisted result.
+      finalState = 'done'
+      finalStageCode = 'done'
+      finalStage = '已完成'
     } catch (e) {
-      const message = (e as any)?.code === 'ELOCKED' ? '另一个 DSH 实例正在运行本插件任务，请等待完成或在那个实例中停止任务。' : errorMessage(e)
+      const message = signal.aborted ? abortError(job.abortReason).message
+        : (e as NodeJS.ErrnoException)?.code === 'ELOCKED' ? '另一个 DSH 实例正在运行本插件任务，请等待完成或在那个实例中停止任务。' : errorMessage(e)
       const isUserCancel = job.controller.signal.aborted && (job.abortReason === 'user' || job.abortReason === 'dispose' || !job.abortReason)
       finalState = isUserCancel ? 'cancelled' : 'failed'
       finalStageCode = isUserCancel ? 'cancelled' : (job.abortReason || 'failed')
@@ -399,11 +478,11 @@ export class MediaWorkbench {
     }
     finally {
       clearTimeout(timeout)
+      job.view.url = undefined
       if (runDir && projectDir && (job.view.kind === 'preview' || !job.view.output)) {
         await this.safeRemoveRunDir(projectDir, job.view.id)
       }
       if (unlock) await unlock().catch(() => {})
-      job.view.url = undefined
       this.setStage(job, finalStageCode, finalStage)
       job.view.state = finalState
     }
@@ -411,45 +490,40 @@ export class MediaWorkbench {
   cancel(id: string): MediaJob {
     const job = this.jobs.get(mediaId(id))
     if (!job) throw new MediaError('任务不存在。', 'JOB_NOT_FOUND')
-    if (job.view.state === 'running') { job.abortReason = 'user'; job.controller.abort() }
+    if (job.view.state === 'running' && !job.view.output) { job.abortReason ??= 'user'; job.controller.abort() }
     return structuredClone(job.view)
   }
   dispose(): void {
     this.disposed = true
     for (const job of this.jobs.values()) {
-      if (job.view.state === 'running') { job.abortReason = 'dispose'; job.controller.abort() }
+      if (job.view.state === 'running' && !job.view.output) { job.abortReason ??= 'dispose'; job.controller.abort() }
     }
   }
-  private guard(request: Request): void {
-    const url = new URL(request.url), origin = request.headers.get('origin'), site = request.headers.get('sec-fetch-site'), desktop = origin === 'dsh-app://app'
-    // The official carrier keeps Host but rewrites Request.url to its internal URL.
-    if (site && !['same-origin', 'none'].includes(site) && !desktop) throw new MediaError('请从 DSH 页面操作。', 'ORIGIN_FORBIDDEN', 403)
-    if (origin && !desktop) {
-      let source: URL
-      try { source = new URL(origin) } catch { throw new MediaError('请从 DSH 页面操作。', 'ORIGIN_FORBIDDEN', 403) }
-      if (!['http:', 'https:'].includes(source.protocol) || source.host !== (request.headers.get('host') || url.host)) throw new MediaError('请从 DSH 页面操作。', 'ORIGIN_FORBIDDEN', 403)
-    }
-    if (request.method === 'POST' && request.headers.get('x-dsh-media') !== '1') throw new MediaError('操作来源无效。', 'ORIGIN_FORBIDDEN', 403)
-  }
+  private readonly downloads = new DownloadChecks()
   async fetch(request: Request): Promise<Response> {
     try {
-      this.guard(request)
+      checkMediaOrigin(request)
+      request.signal.throwIfAborted()
       const url = new URL(request.url)
       if (request.method === 'GET') {
         const id = mediaId(url.searchParams.get('id')), p = await this.store.get(id), kind = url.searchParams.get('kind')
         if (kind === 'source') {
+          const revision = url.searchParams.get('revision')
+          if (revision !== null && revision !== String(p.revision)) throw new MediaConflict('工程已更新，请刷新后重新下载。')
           const snapshot = await this.store.snapshot(id, p.revision), files: AsyncZippable = {}
-          for (const [file, content] of Object.entries(projectSources(p, this.engine))) files[file] = [strToU8(content), { level: 6 }]
+          for (const [file, content] of Object.entries(projectSources(snapshot.project, this.engine))) files[file] = [strToU8(content), { level: 6 }]
           for (const [file, bytes] of snapshot.assets) files['public/assets/' + file] = [bytes, { level: PRECOMPRESSED_ASSET_RE.test(file) ? 0 : 1 }]
           const bytes = await zipAsync(files)
           return new Response(bytes as any, { headers: { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="${this.engine}-${id}.zip"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
         }
-        let file: string, type: string
+        let file: string, type: string, expected: { bytes: number; sha256?: string }
         if (kind === 'asset') {
           const a = p.assets.find(a => a.id === mediaId(url.searchParams.get('asset'))); if (!a) throw new MediaError('素材不存在。', 'ASSET_NOT_FOUND')
+          expected = a
           file = join(await this.store.path(id), 'assets', a.file); type = mime[a.file.split('.').at(-1) || ''] || 'application/octet-stream'
         } else if (kind === 'mp4') {
           const r = p.renders.find(r => r.id === mediaId(url.searchParams.get('render'))); if (!r) throw new MediaError('成品不存在。', 'RENDER_NOT_FOUND')
+          expected = r
           file = join(await this.store.path(id), 'runs', r.id, 'final.mp4'); type = mime.mp4
         } else throw new MediaError('下载类型无效。', 'DOWNLOAD_INVALID')
         await this.store.checkPath(file)
@@ -463,7 +537,7 @@ export class MediaWorkbench {
           if (url.searchParams.get('download') === '1') headers['content-disposition'] = `attachment; filename="${this.engine}-${id}.${kind === 'mp4' ? 'mp4' : file.split('.').at(-1)}"`
           let start = 0, end = size - 1
           if (range) {
-            const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+            const match = /^bytes=(\d*)-(\d*)$/i.exec(range)
             const invalid = () => new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } })
             if (!match || (!match[1] && !match[2]) || !size) return invalid()
             const first = Number(match[1]), last = Number(match[2])
@@ -474,6 +548,7 @@ export class MediaWorkbench {
             headers['content-range'] = `bytes ${start}-${end}/${size}`
           }
           headers['content-length'] = String(size ? end - start + 1 : 0)
+          await this.downloads.check(handle, expected, request.signal)
           if (!size) return new Response(null, { headers })
           // The stream owns the handle and closes it on completion, abort or cancel.
           const body = Readable.toWeb(handle.createReadStream({ start, end, highWaterMark: 64 * 1024, signal: request.signal }), { strategy: { highWaterMark: 64 * 1024, size: chunk => chunk.byteLength } })
@@ -485,14 +560,16 @@ export class MediaWorkbench {
       if (request.method !== 'POST') return new Response(null, { status: 405 })
       let value: unknown
       if (url.pathname.endsWith('/upload')) {
-        const reader = request.body?.getReader(), chunks: Uint8Array[] = []; let size = 0
-        if (!reader) throw new MediaError('请选择素材。', 'ASSET_REQUIRED')
-        try { while (true) { const chunk = await reader.read(); if (chunk.done) break; size += chunk.value.length; if (size > 20 * 1024 * 1024) throw new MediaError('单个素材不能超过 20 MB。', 'ASSET_SIZE'); chunks.push(chunk.value) } } finally { await reader.cancel().catch(() => {}) }
+        const id = mediaId(request.headers.get('x-project-id'))
+        const raw = request.headers.get('x-project-revision') || ''
+        if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new MediaError('工程版本无效，请刷新后重试。', 'BAD_REQUEST')
         let fileName = ''
         try { fileName = decodeURIComponent(request.headers.get('x-file-name') || '') } catch { throw new MediaError('文件名编码无效。', 'ASSET_FORMAT') }
-        value = await this.store.upload(mediaId(request.headers.get('x-project-id')), Number(request.headers.get('x-project-revision')), fileName, Buffer.concat(chunks))
+        const bytes = await readMediaUpload(request)
+        request.signal.throwIfAborted()
+        value = await this.store.upload(id, Number(raw), fileName, bytes)
       } else {
-        if (!request.headers.get('content-type')?.startsWith('application/json')) throw new MediaError('请求格式无效。', 'BAD_REQUEST')
+        if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') throw new MediaError('请求格式无效。', 'BAD_REQUEST')
         const v = await readBoundedJson(request)
         switch (v.action) {
           case 'list': {
@@ -580,6 +657,7 @@ export class MediaWorkbench {
       }
       return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } })
     } catch (e) {
+      await finishRejectedPost(request)
       const status = e instanceof MediaConflict ? 409 : (e instanceof MediaError ? e.status : 400)
       const code = e instanceof MediaError ? e.code : undefined
       return Response.json({ ok: false, message: errorMessage(e), ...(code ? { code } : {}) }, { status, headers: { 'cache-control': 'no-store' } })
@@ -587,7 +665,7 @@ export class MediaWorkbench {
   }
 }
 export function installMediaWorkbench(ctx: any, engine: MediaEngine): MediaWorkbench {
-  const workbench = new MediaWorkbench(engine)
+  const workbench = new MediaWorkbench(engine, undefined, engine === 'hyperframes' ? { installed: installedHyperframes() } : undefined)
   const disposers: Array<() => void> = [() => workbench.dispose()]
   let cleaned = false
   const cleanup = () => {
@@ -618,7 +696,7 @@ export function installMediaWorkbench(ctx: any, engine: MediaEngine): MediaWorkb
     for (const action of ['project', 'render']) {
       const dispose = ctx.tools?.register({
         name: engine + '_' + action,
-        description: action === 'project' ? '创建或读取本插件受管理视频工程，列出模板与环境。不会自动安装依赖或渲染。' : '准备官方渲染环境、启动预览/MP4任务、查询进度或取消。工程保存在 DSH 本地数据目录；首次准备环境会下载依赖。',
+        description: action === 'project' ? '创建或读取本插件受管理视频工程，列出模板与环境。不会自动安装依赖或渲染。' : '准备官方渲染环境、启动预览/MP4任务、查询进度或取消。工程保存在 DSH 本地数据目录。准备环境时会按需下载依赖。',
         parameters: { type: 'object', properties: { action: { type: 'string', enum: action === 'project' ? ['list', 'create', 'get', 'update'] : ['prepare', 'preview', 'render', 'job', 'cancel'] }, id: { type: 'string' }, revision: { type: 'number' }, job: { type: 'string' }, fields: { type: 'object', properties: { template: { type: 'string', enum: ['title', 'product', 'slideshow'] }, title: { type: 'string' }, body: { type: 'string' }, format: { type: 'string', enum: ['landscape', 'portrait', 'square'] }, duration: { type: 'number' } }, required: ['template', 'title', 'body', 'format', 'duration'] } }, required: ['action'] },
         output: {
           schema: { type: 'object', additionalProperties: true },

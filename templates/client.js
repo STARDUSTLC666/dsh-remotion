@@ -86,15 +86,17 @@ window.__ModuleLoader__.load({ id: 'dsh-__ENGINE__', factory: require => {
             ? { prepare: ['init', 'ffmpeg', 'ffprobe', 'install', 'verify-cli', 'browser', 'browser-download'], preview: ['snapshot', 'preview-start', 'preview-ready'], render: ['snapshot', 'lint', 'render', 'done'] }
             : { prepare: ['init', 'install', 'verify-cli', 'browser'], preview: ['snapshot', 'preview-start', 'preview-ready'], render: ['snapshot', 'render', 'done'] };
         const stageNameToCode = { '下载环境': 'init', '检查 FFmpeg': 'ffmpeg', '检查 FFprobe': 'ffprobe', '下载官方依赖': 'install', '检查官方环境': 'verify-cli', '检查或下载 Chrome': 'browser', '准备修订快照': 'snapshot', '启动官方预览': 'preview-start', '官方预览已就绪': 'preview-ready', '检查合成': 'lint', '渲染 MP4': 'render', '已完成': 'done' };
-        const jobStepOf = step => {
-            const steps = jobSteps[step?.kind] || [];
+        const jobStepOf = (step, environment) => {
+            const steps = engine === 'hyperframes' && environment?.installed && step?.kind === 'prepare'
+                ? jobSteps.prepare.filter(code => code !== 'install')
+                : jobSteps[step?.kind] || [];
             const code = step?.stageCode || stageNameToCode[step?.stage] || (/^下载专用渲染浏览器/.test(step?.stage || '') ? 'browser-download' : '');
             const index = steps.indexOf(code);
             return { index: index < 0 ? 0 : index, total: steps.length || 1 };
         };
         const css = `.dmw{color:var(--fg);min-width:0}.dmw *{box-sizing:border-box}.dmw h2{margin:0;font-size:20px}.dmw h3{font-size:15.5px;margin:8px 0}.dmw .muted{color:var(--fg-muted);font-size:12.5px}.dmw .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.dmw button:not(.w-button):not(.dsh-style-trigger):not(.dsh-font-trigger):not(.dsh-style-fallback-item):not([role=tab]):not(.w-row-button){font:inherit;color:inherit;background:var(--bg-surface);border:var(--dsh-control-border-width,1px) solid var(--border);border-radius:var(--dsw-radius-sm,8px);padding:6px 11px;cursor:pointer;white-space:normal;text-decoration:none}.dmw button:disabled{opacity:.48;cursor:not-allowed}.dmw input:not([type=file]):not([type=checkbox]):not([type=radio]),.dmw textarea,.dmw select{font:inherit;color:inherit;width:100%;border:var(--dsh-control-border-width,1px) solid var(--border);border-radius:var(--dsw-radius-sm,8px);padding:7px 10px;background:var(--bg)}.dmw .w-input>input{border:0!important;background:transparent!important;padding:5px 0!important}.dmw label:not(.w-checkbox){display:block;margin:10px 0 4px}.dmw pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0;max-height:220px;overflow:auto}.dmw [aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,#c83240)!important}.w-dialog-modal.media-dialog,.dsh-fallback-modal-dialog.media-dialog{width:min(560px,calc(100dvw - 32px));container-type:normal}[role=dialog]:has(.dmw.w-page){width:min(1160px,calc(100dvw - 40px))!important;max-width:1160px!important}@media(max-width:700px){[role=dialog]:has(.dmw.w-page){width:100%!important;max-width:100%!important;flex-direction:column!important}[role=dialog]:has(.dmw.w-page)>nav+div{min-width:0;width:100%}[role=dialog]:has(.dmw.w-page)>nav+div>div:has(.dmw.w-page){padding:12px!important;min-width:0}[role=dialog]:has(.dmw.w-page) nav{width:100%!important;flex-basis:auto!important;border-right:0;max-height:170px;overflow:auto}[role=dialog]:has(.dmw.w-page) nav>div:has(>button){display:flex;flex-direction:row!important;flex-wrap:wrap;gap:4px}}`;
-        async function api(body) {
-            const response = await fetch(new URL(route + '/actions', document.baseURI), { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-dsh-media': '1' }, body: JSON.stringify(body) });
+        async function api(body, signal) {
+            const response = await fetch(new URL(route + '/actions', document.baseURI), { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-dsh-media': '1' }, body: JSON.stringify(body), signal });
             let data;
             try {
                 data = await response.json();
@@ -111,18 +113,24 @@ window.__ModuleLoader__.load({ id: 'dsh-__ENGINE__', factory: require => {
             }
             return data.value;
         }
-        function urlFor(project, kind, extra = {}) { const url = new URL(route, document.baseURI); url.search = new URLSearchParams({ id: project.id, kind, ...extra }); return url.href; }
+        function urlFor(project, kind, extra = {}) { const url = new URL(route, document.baseURI); url.search = new URLSearchParams({ id: project.id, kind, ...(kind === 'source' ? { revision: project.revision } : {}), ...extra }); return url.href; }
         function Workbench({locale,workbench=false}={}) {
             const [editorTab,setEditorTab]=useState('content'),[libraryTab,setLibraryTab]=useState('projects'),[editorMode,setEditorMode]=useState('director');const controlId=React.useId();
             const [lang, setLang] = useState('zh'), [projects, setProjects] = useState([]), [archived, setArchived] = useState([]), [corruptedCount, setCorruptedCount] = useState(0), [corruptedProjects, setCorruptedProjects] = useState([]), [corruptedDialog, setCorruptedDialog] = useState(false), [clearArchivedDialog, setClearArchivedDialog] = useState(false), [archiveReview, setArchiveReview] = useState(false), [archiveTarget, setArchiveTarget] = useState(null), [trashTarget, setTrashTarget] = useState(null), [environment, setEnvironment] = useState(null), [templates, setTemplates] = useState([]);
             const initialFields = cache.fields || empty();
-            const [project, setProject] = useState(cache.project), [fields, setFields] = useState(initialFields), [durationText, setDurationText] = useState(String(initialFields.duration ?? 8)), [durationTouched, setDurationTouched] = useState(false), [dirty, setDirty] = useState(cache.dirty), [creating, setCreating] = useState(cache.creating);
-            const [job, setJob] = useState(cache.job), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), [pending, setPending] = useState(null), [conflict, setConflict] = useState(false), [exportReview, setExportReview] = useState(false);
+            const [project, setProject] = useState(cache.project), [fields, setFields] = useState(initialFields), [durationText, setDurationText] = useState(cache.durationText ?? String(initialFields.duration ?? 8)), [durationTouched, setDurationTouched] = useState(false), [dirty, setDirty] = useState(cache.dirty), [creating, setCreating] = useState(cache.creating);
+            const [job, setJob] = useState(cache.job), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState(''), [pending, setPending] = useState(null), [conflict, setConflict] = useState(cache.conflict || false), [review, setReview] = useState(null), [exportReview, setExportReview] = useState(false);
             const fieldsSplit = W.useResizableSplit({ key: 'dsh-' + engine + ':fields-width', initial: 272, min: 210, max: 420 });
             const inspectorSplit = W.useResizableSplit({ key: 'dsh-' + engine + ':inspector-width', initial: 244, min: 196, max: 380, reverse: true });
             const busyRef = useRef(false), fileRef = useRef(null), latest = useRef({ project, fields, dirty });
+            const listing = useRef(null), mounted = useRef(true);
             latest.current = { project, fields, dirty };
-            const t = (zh, en) => lang === 'en' ? en : zh, activeJob = job?.state === 'running', running = busy || activeJob && job.kind !== 'prepare', jobStep = jobStepOf(job);
+            function editFields(changes) {
+                latest.current.dirty = true;
+                setFields(current => ({ ...current, ...changes }));
+                setDirty(true);
+            }
+            const t = (zh, en) => lang === 'en' ? en : zh, activeJob = job?.state === 'running', running = busy || activeJob && job.kind !== 'prepare' && job.projectId === project?.id, jobStep = jobStepOf(job, environment);
 // Update protection: dsh-__ENGINE__
 __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob, retainOnClose: true });
 
@@ -147,7 +155,7 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
             };
             const stage = lang === 'en' ? (enStageByCode[job?.stageCode] || ({ '下载环境': 'Preparing environment', '检查 FFmpeg': 'Checking FFmpeg', '检查 FFprobe': 'Checking FFprobe', '下载官方依赖': 'Downloading official dependencies', '检查官方环境': 'Checking official CLI', '检查或下载 Chrome': 'Checking or downloading browser', '下载专用渲染浏览器': 'Downloading the official rendering browser', '准备修订快照': 'Preparing saved revision', '启动官方预览': 'Starting official preview', '官方预览已就绪': 'Official preview is ready', '检查合成': 'Checking composition', '渲染 MP4': 'Rendering MP4', '已完成': 'Completed', '已取消': 'Cancelled', '已取消；工程已保留': 'Cancelled; project preserved', '官方任务未完成，请展开运行记录后重试。工程已保留。': 'The official task failed. Open the job log and retry; your project is preserved.', '未找到 FFmpeg，请安装并加入 PATH，重启 DSH 后重试。工程已保留。': 'FFmpeg was not found. Install it, add it to PATH, then restart DSH and retry; your project is preserved.', '未找到 FFprobe。请安装包含 FFmpeg 和 FFprobe 的完整工具包并加入 PATH，重启 DSH 后重新准备环境。工程已保留。': 'FFprobe was not found. Install the full FFmpeg + FFprobe bundle, add it to PATH, restart DSH and retry; your project is preserved.' }[job?.stage] || mediaError(job?.stage, true))) : job?.stage;
             useEffect(() => { const update = () => setLang(String(locale?.getSnapshot?.().active || '').startsWith('en') ? 'en' : 'zh'); update(); return locale?.subscribe?.(update); }, [locale]);
-            useEffect(() => { cache = { project, fields, dirty, job, creating }; }, [project, fields, dirty, job, creating]);
+            useEffect(() => { cache = { project, fields, dirty, job, creating, durationText, conflict }; }, [project, fields, dirty, job, creating, durationText, conflict]);
             useEffect(() => { const exit = e => { if (latest.current.dirty) {
                 e.preventDefault();
                 e.returnValue = '';
@@ -157,22 +165,49 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 setDurationText(String(nextFields.duration ?? 8));
                 setDurationTouched(false);
             }
+            function cancelListing() {
+                listing.current?.controller?.abort();
+                listing.current = null;
+            }
             async function refresh() {
-                const data = await api({ action: 'list' });
+                if (!mounted.current) return;
+                cancelListing();
+                const request = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+                listing.current = request;
+                let data;
+                try {
+                    data = await api({ action: 'list' }, request.controller?.signal);
+                    if (listing.current !== request) return;
+                } catch (e) {
+                    if (listing.current === request) throw e;
+                    return;
+                } finally {
+                    if (listing.current === request) listing.current = null;
+                }
                 setProjects(data.projects);
                 setArchived(data.archivedProjects || []);
                 setCorruptedCount(Number(data.corruptedCount || 0));
                 setCorruptedProjects(Array.isArray(data.corruptedProjects) ? data.corruptedProjects : []);
                 setEnvironment(data.environment);
                 setTemplates(data.templates);
-                const current = latest.current, saved = !current.dirty && data.projects.find(row => row.id === current.project?.id);
-                if (saved) {
+                const current = latest.current, saved = current.project && !current.dirty && data.projects.find(row => row.id === current.project?.id);
+                if (saved && saved.revision >= current.project.revision) {
                     setProject(saved);
                     syncFields(fieldsOf(saved));
+                    setConflict(false);
                 }
-                setJob(previous => data.jobs.find(row => row.state === 'running') || data.jobs.find(row => row.id === previous?.id) || null);
+                setJob(previous => {
+                    const active = data.jobs.filter(row => row.state === 'running');
+                    return active.find(row => row.projectId === current.project?.id && row.kind !== 'prepare')
+                        || active.find(row => row.id === previous?.id) || active[0]
+                        || data.jobs.find(row => row.id === previous?.id) || null;
+                });
             }
-            useEffect(() => { refresh().catch(e => setError(e)); }, []);
+            useEffect(() => {
+                mounted.current = true;
+                refresh().catch(e => setError(e));
+                return () => { mounted.current = false; cancelListing(); };
+            }, []);
             useEffect(() => {
                 if (project || creating || archiveTarget || trashTarget || corruptedDialog || clearArchivedDialog)
                     return;
@@ -204,20 +239,19 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 if (!job || job.state !== 'running')
                     return;
                 let live = true, polling = false, consecutiveFailures = 0;
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
                 const timer = setInterval(async () => {
                     if (polling)
                         return;
                     polling = true;
                     try {
-                        const next = await api({ action: 'job', job: job.id });
+                        const next = await api({ action: 'job', job: job.id }, controller?.signal);
                         if (!live)
                             return;
                         consecutiveFailures = 0;
-                        // Refresh output before the terminal state tears down this polling effect.
-                        if (next.state !== 'running')
-                            await refresh();
-                        else
-                            setJob(next);
+                        // Release controls even if fetching the new artifact list fails.
+                        setJob(current => current?.id === job.id ? next : current);
+                        if (next.state !== 'running') refresh().catch(e => setError(e));
                     }
                     catch (e) {
                         if (!live)
@@ -233,15 +267,20 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                         polling = false;
                     }
                 }, 1000);
-                return () => { live = false; clearInterval(timer); };
+                return () => { live = false; controller?.abort(); clearInterval(timer); };
             }, [job?.id, job?.state]);
-            async function perform(fn) { if (busyRef.current)
-                return; busyRef.current = true; setBusy(true); setError(''); setNotice(''); try {
+            async function perform(fn) { if (busyRef.current || !mounted.current)
+                return; cancelListing(); busyRef.current = true; setBusy(true); setError(''); setNotice(''); try {
                 return await fn();
             }
             catch (e) {
                 setError(e);
-                setConflict(e.status === 409);
+                if (project && e.code === 'PROJECT_NOT_FOUND') {
+                    setPending(null); setConflict(false);
+                } else if (project && (e.code === 'CONFLICT' || (!e.code && e.status === 409))) {
+                    setConflict(true);
+                    setPending(null);
+                }
             }
             finally {
                 busyRef.current = false;
@@ -254,7 +293,10 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 } catch (e) {
                     if (e?.status === 404 || e?.code === 'PROJECT_NOT_FOUND') {
                         await refresh().catch(() => {});
-                        if (latest.current.project?.id === id) { setProject(null); setCreating(false); setDirty(false); }
+                        if (latest.current.project?.id === id) {
+                            setPending(null);
+                            if (!latest.current.dirty) { setProject(null); setCreating(false); setConflict(false); }
+                        }
                     }
                     throw e;
                 }
@@ -269,17 +311,42 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                 setPending(target);
                 return;
             } perform(() => move(target)); }
-            async function move(target) { if (target === 'new') {
-                beginProject();
-            }
-            else if (target === 'list') {
-                setProject(null);
-                setCreating(false);
+            async function move(target) {
+                if (target === 'new') return beginProject();
+                if (target !== 'list') return open(target);
+                // A cached list can resolve before React commits navigation.
+                latest.current.project = null;
+                setProject(null); setCreating(false); setDirty(false); setPending(null); setConflict(false);
                 await refresh();
             }
-            else
-                await open(target); setDirty(false); setPending(null); }
-            async function save() { const next = await api(project ? { action: 'update', id: project.id, revision: project.revision, fields } : { action: 'create', fields }); setLibraryTab('projects'); setProject(next); syncFields(fieldsOf(next)); setCreating(false); setDirty(false); setConflict(false); setNotice(t('工程已保存。', 'Project saved.')); await refresh(); return next; }
+            async function save() {
+                const next = await api(project ? { action: 'update', id: project.id, revision: project.revision, fields } : { action: 'create', fields });
+                // Saving succeeded. A later list failure must never invite a second create.
+                setProjects(rows => [next, ...rows.filter(row => row.id !== next.id)]);
+                setLibraryTab('projects'); setProject(next); syncFields(fieldsOf(next));
+                setCreating(false); setDirty(false); setConflict(false);
+                setNotice(t('工程已保存。', 'Project saved.'));
+                return next;
+            }
+            function acceptChanges({ saved, merged }) {
+                setProject(saved);
+                setFields(merged);
+                if (Object.is(merged.duration, saved.duration)) setDurationText(String(saved.duration));
+                setDirty(Object.keys(merged).some(key => !Object.is(merged[key], saved[key])));
+                setReview(null); setPending(null); setConflict(false); setError('');
+                setNotice(t('已载入最新版并保留本地修改，请核对后再保存。', 'Loaded the latest revision with your edits. Review before saving.'));
+            }
+            async function compareChanges() {
+                const saved = await api({ action: 'get', id: project.id });
+                const base = fieldsOf(project), merged = fieldsOf(saved), overlaps = [];
+                for (const key of Object.keys(base)) {
+                    if (Object.is(fields[key], base[key])) continue;
+                    if (!Object.is(saved[key], base[key]) && !Object.is(saved[key], fields[key])) overlaps.push(key);
+                    merged[key] = fields[key];
+                }
+                if (overlaps.length) setReview({ saved, merged, overlaps });
+                else acceptChanges({ saved, merged });
+            }
             async function upload(event) {
                 const file = event.target.files?.[0];
                 if (!file)
@@ -397,11 +464,11 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
             const slideshowWarning = preflight ? h(React.Fragment, null, preflight,
                 layout.problem === 'SLIDESHOW_DURATION' && minDuration <= 30 ? h(W.Button, {
                     disabled: running, size: 'sm', onClick: () => {
-                        setFields({ ...fields, duration: minDuration });
-                        setDurationText(String(minDuration)); setDurationTouched(false); setDirty(true);
+                        editFields({ duration: minDuration });
+                        setDurationText(String(minDuration)); setDurationTouched(false);
                     }
                 }, t('调整到 ' + minDuration + ' 秒', 'Set to ' + minDuration + ' seconds')) : null) : null;
-            const exportHint = preflight || (!environment?.ready
+            const exportHint = preflight || (activeJob ? t('请等待当前任务结束或先停止任务。', 'Wait for the active job or stop it first.') : !environment?.ready
                 ? t('请先在「环境」中准备渲染工具。', 'Prepare the renderer in Environment first.')
                 : dirty ? t('请先保存修改。', 'Save your changes first.')
                 : t('先检查导出内容，再开始渲染。', 'Review the export summary before rendering.'));
@@ -498,14 +565,29 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
             const mediaClientCss = css + '\n' + MEDIA_WORKBENCH_CSS;
             if(!environment) return h(W.Page,{workbench,lang,icon:studioIcon,tourSteps:mediaTourSteps,tourStorageKey,onTourCopyPrompt:copyTourPrompt,title,subtitle:t('编辑视频工程，预览并导出 MP4。','Edit video projects, preview and export MP4.'),className:'dmw media-workbench','aria-busy':busy?'true':undefined},h(W.Styles,{id:'dsh-media-workbench-styles',cssText:mediaClientCss}),error?h(W.Empty,{title:t('暂时无法读取工程','Projects are unavailable'),action:h(W.Button,{icon:'refresh','aria-busy':busy?'true':undefined,disabled:busy,onClick:()=>perform(refresh)},t('重新读取项目','Reload projects'))},mediaError(error,lang==='en')):h('div',{className:'media-loading-skeleton'},h(W.Skeleton,{variant:'card',label:t('正在读取工程与渲染环境…','Loading projects and render environment…')}),h(W.Skeleton,{variant:'row'}),h(W.Skeleton,{variant:'row'}),h(W.Skeleton,{variant:'row'})));
             return h(W.Page,{workbench,lang,icon:studioIcon,headerMeta,tabs:headerTabsConfig,tourSteps:mediaTourSteps,tourStorageKey,onTourCopyPrompt:copyTourPrompt,title,subtitle:t('编辑视频工程，预览并导出 MP4。','Edit video projects, preview and export MP4.'),className:'dmw media-workbench','aria-busy':running?'true':undefined,actions:h('div',{className:'media-doc-actions'},
- project || creating ? h(W.Button,{icon:'left','data-tour':'media-create',disabled:running,title:t('返回项目','Back to projects'),onClick:()=>navigate('list')},t('返回项目','Back')) : h(W.Button,{icon:'plus','data-tour':'media-create',variant:'primary',disabled:running,onClick:()=>navigate('new')},t('新建视频','New video')),
- project || creating ? h(W.Button,{variant:'primary',icon:'check',disabled:running || !canSave || !!project && !dirty,title:saveHint || t('保存工程','Save project'),onClick:()=>perform(save)},t('保存工程','Save')) : h(W.IconButton,{icon:'refresh',label:t('刷新项目','Refresh projects'),'aria-busy':busy?'true':undefined,disabled:running,onClick:()=>perform(refresh)}),
- project ? h(W.Button,{icon:'download','data-tour':'media-export',disabled:running || dirty || !environment.ready || !!preflight,title:exportHint,onClick:()=>setExportReview(true)},t('导出 MP4','Export MP4')) : null)},
- h(W.Styles,{id:'dsh-media-workbench-styles',cssText:mediaClientCss}),h(W.Status,{tone:'error'},conflict ? t('工程已在别处更新，当前输入尚未保存。先复制需要的修改，再重新载入最新修订。', 'The project changed elsewhere and your input is not saved yet. Copy what you need, then reload the latest revision.') : error && mediaError(error,lang==='en')),h(W.Status,{tone:'success'},notice),corruptedCount > 0 ? h(W.Status,{tone:'warn'},t(`发现 ${corruptedCount} 个损坏工程目录（原文件已保留），其余工程不受影响。`, `Found ${corruptedCount} damaged project folder(s) (original files preserved). Other projects remain available.`),' ',h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy || activeJob,onClick:()=>{setError('');setCorruptedDialog(true);}},t('查看并移入回收站清理','Inspect & move to Recycle Bin'))) : null,conflict && project ? h('div',{className:'w-toolbar'},h(W.Button,{icon:'refresh',disabled:running,onClick:()=>setPending(project.id)},t('重新载入最新版本（放弃我的输入）','Reload the latest version (discard my input)')),h(W.Button,{variant:'ghost',disabled:running,onClick:()=>setConflict(false)},t('保留我的输入，稍后处理','Keep my input for now'))) : null,
+ project || creating ? h(W.Button,{icon:'left','data-tour':'media-create',disabled:busy,title:t('返回项目','Back to projects'),onClick:()=>navigate('list')},t('返回项目','Back')) : h(W.Button,{icon:'plus','data-tour':'media-create',variant:'primary',disabled:running,onClick:()=>navigate('new')},t('新建视频','New video')),
+ project || creating ? h(W.Button,{variant:'primary',icon:'check',disabled:running || conflict || !canSave || !!project && !dirty,title:saveHint || t('保存工程','Save project'),onClick:()=>perform(save)},t('保存工程','Save')) : h(W.IconButton,{icon:'refresh',label:t('刷新项目','Refresh projects'),'aria-busy':busy?'true':undefined,disabled:running,onClick:()=>perform(refresh)}),
+ project ? h(W.Button,{icon:'download','data-tour':'media-export',disabled:running || activeJob || dirty || !environment.ready || !!preflight,title:exportHint,onClick:()=>setExportReview(true)},t('导出 MP4','Export MP4')) : null)},
+ h(W.Styles,{id:'dsh-media-workbench-styles',cssText:mediaClientCss}),h(W.Status,{tone:'error'},conflict && (!error || error.code==='CONFLICT' || error.status===409) ? t('工程已在别处更新，请比较修改或载入最新修订。', 'The project changed elsewhere. Compare your edits or load the latest revision.') : error && mediaError(error,lang==='en')),h(W.Status,{tone:'success'},notice),corruptedCount > 0 ? h(W.Status,{tone:'warn'},t(`发现 ${corruptedCount} 个损坏工程目录（原文件已保留），其余工程不受影响。`, `Found ${corruptedCount} damaged project folder(s) (original files preserved). Other projects remain available.`),' ',h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy || activeJob,onClick:()=>{setError('');setCorruptedDialog(true);}},t('查看并移入回收站清理','Inspect & move to Recycle Bin'))) : null,conflict && project ? h('div',{className:'w-toolbar'},
+ dirty ? h(W.Button,{icon:'edit',disabled:running,onClick:()=>perform(compareChanges)},t('比较并保留我的修改','Compare and keep my edits')) : null,
+ h(W.Button,{icon:'refresh',disabled:running,onClick:()=>dirty?setPending(project.id):perform(()=>open(project.id))},t('重新载入最新版本（放弃我的输入）','Reload the latest version (discard my input)')),h(W.Button,{variant:'ghost',disabled:running,onClick:()=>{setConflict(false);setError('');}},t('保留我的输入，稍后处理','Keep my input for now'))) : null,
+ review ? h(W.Dialog,{className:'dmw media-dialog',title:t('两边都修改了以下内容','Both versions changed these fields'),closeLabel:t('取消','Cancel'),onClose:()=>setReview(null)},
+  review.overlaps.map(key=>h('section',{key},
+   h('strong',null,({title:t('标题','Title'),body:t('正文','Body'),template:t('模板','Template'),format:t('画幅','Canvas'),duration:t('时长','Duration')})[key]),
+   h('p',null,t('最新版：','Latest: ')+review.saved[key]),
+   h('p',null,t('我的输入：','Mine: ')+(key==='duration'?durationText:review.merged[key])))),
+  h('p',null,t('选择保留后仍需手动保存。','You will still need to save manually.')),
+  h(W.Button,{onClick:()=>acceptChanges(review)},t('保留我的版本并继续编辑','Keep mine and continue editing')),
+  h(W.Button,{onClick:()=>setReview(null)},t('取消','Cancel'))) : null,
+ error?.code === 'PROJECT_NOT_FOUND' && project && dirty ? h(W.Button,{disabled:busy,onClick:()=>{
+   setProject(null); setCreating(true); setEditorTab('content'); setConflict(false); setError(''); setPending(null);
+   setNotice(t('文字和视频设置已保留为新草稿。原工程素材不可用，请保存后重新添加。','Your text and video settings are in a new draft. Save and re-add the missing media.'));
+ }},t('保留文字和设置为新草稿（不含素材）','Keep text and settings as a new draft (no media)')) : null,
+ error && !conflict && !pending && !archiveTarget && !trashTarget && !corruptedDialog && !clearArchivedDialog ? h(W.Button,{icon:'refresh',disabled:busy,onClick:()=>perform(refresh)},t('刷新工程和任务','Refresh projects and jobs')) : null,
  (project || creating) && !environment.ready && editorTab !== 'environment' && !activeJob ? h(W.Status,null,t('可先编辑，预览和导出前需准备环境。','Set up the renderer before Studio preview or export.'),' ',h(W.Button,{variant:'ghost',icon:'right',onClick:()=>setEditorTab('environment')},t('查看环境','View environment'))) : null,
- job && (activeJob || (job.kind === 'prepare' ? activeViewTab === 'environment' : job.projectId === project?.id)) ? h('div',{className:'media-job','data-dsh-card':'',role:job.state==='failed'?'alert':'status','data-state':job.state,'aria-live':job.state==='failed'?'assertive':'polite'},h('strong',null,t('任务状态：','Job status: ')+stage),job.state==='running'?h('span',{className:'w-muted'},t('步骤 '+(jobStep.index+1)+' / '+jobStep.total,'Step '+(jobStep.index+1)+' / '+jobStep.total)):null,
+ job && (activeJob || (job.kind === 'prepare' ? activeViewTab === 'environment' : job.projectId === project?.id)) ? h('div',{className:'media-job','data-dsh-card':'',role:job.state==='failed'?'alert':'status','data-state':job.state,'aria-live':job.state==='failed'?'assertive':'polite'},h('strong',null,(job.projectId ? (projects.find(row=>row.id===job.projectId)?.title || job.projectId)+' · R'+job.revision+' · ' : '')+t('任务状态：','Job status: ')+stage),job.state==='running'?h('span',{className:'w-muted'},t('步骤 '+(jobStep.index+1)+' / '+jobStep.total,'Step '+(jobStep.index+1)+' / '+jobStep.total)):null,
  job.state==='running'?h('div',{className:'dsh-progress media-job-progress',role:'progressbar','aria-valuemin':0,'aria-valuemax':jobStep.total,'aria-valuenow':jobStep.index+1,'aria-label':t('任务步骤进度','Job step progress')},h('div',{className:'dsh-progress-bar',style:{'--dsh-progress-value':Math.round(((jobStep.index+1)/jobStep.total)*100)+'%'}})):null,
- job.url?h('a',{className:'w-button',href:job.url,target:'_blank',rel:'noopener noreferrer'},h(W.Icon,{name:'external',size:16}),t('打开官方 Studio 预览','Open official Studio preview')):null,
+ activeJob && job.url?h('a',{className:'w-button',href:job.url,target:'_blank',rel:'noopener noreferrer'},h(W.Icon,{name:'external',size:16}),t('打开官方 Studio 预览','Open official Studio preview')):null,
  job.state==='running'?h(W.Button,{icon:'close',disabled:busy,onClick:()=>perform(async()=>{await api({action:'cancel',job:job.id});setNotice(t('已请求停止；正在关闭本次任务。','Stopping this job.'));})},job.kind==='preview'?t('停止预览，返回编辑','Stop preview and return to editing'):t('取消任务','Cancel job')):null,
  job.state==='failed'?h(W.Button,{variant:'primary',icon:'refresh',disabled:running || job.kind!=='prepare' && (dirty || !project || !!preflight || job.projectId!==project.id),title:dirty?t('先保存修改，再用同一修订重试。','Save your changes before retrying the same revision.'):job.kind!=='prepare' && !project?t('先在工程库打开工程，再重试本次任务。','Open the project from the list before retrying this task.'):t('重试失败的官方任务；工程已保留。','Retry the failed official task; your project is preserved.'),onClick:()=>start(job.kind==='prepare'?'prepare':job.kind)},t('重试本次任务','Retry this task')):null,
  h('details',null,h('summary',null,t('查看运行记录','Show job log')),h('pre',null,job.lines.join('\n')))) : null,
@@ -527,15 +609,15 @@ h(ProjectLibrary,{items:archived,scope:'archives',language:lang,t,searchHint:t('
     h('button',{type:'button',className:'media-mode-btn','data-director-mode':'director','aria-pressed':editorMode==='director',onClick:()=>setEditorMode('director')},t('导演台','Director')),
     h('button',{type:'button',className:'media-mode-btn','data-director-mode':'form','aria-pressed':editorMode==='form',onClick:()=>setEditorMode('form')},t('表单','Form')))),
   editorMode === 'director'
-   ? h(MediaDirectorConsole,{engine,title,project,fields,setFields,durationText,setDurationText,setDurationTouched,durationValid,dirty,setDirty,setError,syncFields,fieldsOf,templates,lang,render,stale,job,running,ready:environment.ready,busy,start,perform,setNotice,setEditorTab,setExportReview,slideshowWarning,exportHint,controlId,t,layout,assetsAction,assetsLabel,saveHint})
-   : h('div',{className:'media-editor',style:{'--media-fields-width':fieldsSplit.size+'px','--media-inspector-width':inspectorSplit.size+'px'}},h('section',{className:'media-content-fields','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('模板与内容','Template and content')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-template' }, t('模板', 'Template')),h('select', { id: controlId+'-template', disabled: running, value: fields.template, onChange: e => { setFields({ ...fields, template: e.target.value }); setDirty(true); } }, templates.map(row => h('option', { key: row.id, value: row.id }, lang === 'en' ? row.en : row.zh)))),
-h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-title' }, t('标题（最多 72 字符）', 'Title (up to 72 characters)')),h(W.Input, { id: controlId+'-title', value: fields.title, disabled: running, maxLength: 72, onChange: e => { setFields({ ...fields, title: e.target.value }); setDirty(true); } })),
-h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-body' }, t('正文（轮播时每行对应一页）', 'Body (one line per slideshow page)')),h('textarea', { id: controlId+'-body', value: fields.body, disabled: running, maxLength: 360, rows: 4, onChange: e => { setFields({ ...fields, body: e.target.value }); setDirty(true); } })),slideshowWarning ? h(W.Status,{tone:'warn'},slideshowWarning) : null,dirty?h('p',{className:'w-muted'},t('有未保存修改；切换工程前会提醒。','Unsaved changes. You will be asked before switching projects.')):project?h('p',{className:'w-muted'},t('已保存 · 修订 ','Saved · revision ')+project.revision):null,project && h(W.Button, { icon: 'close', disabled: running || !dirty, onClick: () => { syncFields(fieldsOf(project)); setDirty(false); setError(''); } }, t('取消修改', 'Discard changes'))),
+   ? h(MediaDirectorConsole,{engine,title,project,fields,setFields:editFields,durationText,setDurationText,setDurationTouched,durationValid,dirty,setDirty,setError,syncFields,fieldsOf,templates,lang,render,stale,job:project && job?.projectId===project.id?job:null,running,ready:environment.ready && !activeJob,busy,start,perform,setNotice,setEditorTab,setExportReview,slideshowWarning,exportHint,controlId,t,layout,assetsAction,assetsLabel,saveHint})
+   : h('div',{className:'media-editor',style:{'--media-fields-width':fieldsSplit.size+'px','--media-inspector-width':inspectorSplit.size+'px'}},h('section',{className:'media-content-fields','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('模板与内容','Template and content')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-template' }, t('模板', 'Template')),h('select', { id: controlId+'-template', disabled: running, value: fields.template, onChange: e => { editFields({ template: e.target.value }); } }, templates.map(row => h('option', { key: row.id, value: row.id }, lang === 'en' ? row.en : row.zh)))),
+h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-title' }, t('标题（最多 72 字符）', 'Title (up to 72 characters)')),h(W.Input, { id: controlId+'-title', value: fields.title, disabled: running, maxLength: 72, onChange: e => { editFields({ title: e.target.value }); } })),
+h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-body' }, t('正文（轮播时每行对应一页）', 'Body (one line per slideshow page)')),h('textarea', { id: controlId+'-body', value: fields.body, disabled: running, maxLength: 360, rows: 4, onChange: e => { editFields({ body: e.target.value }); } })),slideshowWarning ? h(W.Status,{tone:'warn'},slideshowWarning) : null,dirty?h('p',{className:'w-muted'},t('有未保存修改；切换工程前会提醒。','Unsaved changes. You will be asked before switching projects.')):project?h('p',{className:'w-muted'},t('已保存 · 修订 ','Saved · revision ')+project.revision):null,project && h(W.Button, { icon: 'close', disabled: running || !dirty, onClick: () => { syncFields(fieldsOf(project)); setDirty(false); setError(''); } }, t('取消修改', 'Discard changes'))),
  h(W.SplitResizer,{...fieldsSplit.resizerProps,className:'media-split-resizer media-split-resizer-left',label:t('调整内容栏宽度','Resize content column')}),
- h(MediaCanvas,{project,fields,render,dirty,stale,job,running,ready:environment.ready && !preflight,exportHint,busy,start,perform,setNotice,t}),
+ h(MediaCanvas,{project,fields,render,dirty,stale,job:project && job?.projectId===project.id?job:null,running,ready:environment.ready && !activeJob && !preflight,exportHint,busy,start,perform,setNotice,t}),
  h(W.SplitResizer,{...inspectorSplit.resizerProps,className:'media-split-resizer media-split-resizer-right',label:t('调整设置栏宽度','Resize inspector column')}),
- h('aside',{className:'media-properties','data-tour':'media-inspector','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('视频设置','Video settings')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-format' }, t('画幅', 'Canvas')),h('select', { id: controlId+'-format', value: fields.format, disabled: running, onChange: e => { setFields({ ...fields, format: e.target.value }); setDirty(true); } }, ['landscape', 'portrait', 'square'].map((key, i) => h('option', { key, value: key }, [t('横屏 16:9', 'Landscape 16:9'), t('竖屏 9:16', 'Portrait 9:16'), t('正方形', 'Square')][i])))),
-h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-duration' }, t('时长（3–30 秒）', 'Duration (3–30 seconds)')),h(W.Input, { id: controlId+'-duration', type: 'number', inputMode: 'numeric', min: 3, max: 30, step: 1, value: durationText, disabled: running, 'aria-invalid': durationTouched && !durationValid ? 'true' : 'false', onBlur: () => setDurationTouched(true), onChange: e => { const raw = e.target.value; setDurationText(raw); setFields({ ...fields, duration: raw.trim() === '' ? NaN : Number(raw) }); setDirty(true); } })),
+ h('aside',{className:'media-properties','data-tour':'media-inspector','data-dsh-card':''},h('h3',{'data-dsh-serif':''},t('视频设置','Video settings')),h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-format' }, t('画幅', 'Canvas')),h('select', { id: controlId+'-format', value: fields.format, disabled: running, onChange: e => { editFields({ format: e.target.value }); } }, ['landscape', 'portrait', 'square'].map((key, i) => h('option', { key, value: key }, [t('横屏 16:9', 'Landscape 16:9'), t('竖屏 9:16', 'Portrait 9:16'), t('正方形', 'Square')][i])))),
+h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-duration' }, t('时长（3–30 秒）', 'Duration (3–30 seconds)')),h(W.Input, { id: controlId+'-duration', type: 'number', inputMode: 'numeric', min: 3, max: 30, step: 1, value: durationText, disabled: running, 'aria-invalid': durationTouched && !durationValid ? 'true' : 'false', onBlur: () => setDurationTouched(true), onChange: e => { const raw = e.target.value; setDurationText(raw); editFields({ duration: raw.trim() === '' ? NaN : Number(raw) }); } })),
  h('section',{className:'w-section'},h('p',null,t('已上传素材 ','Uploaded media ')+(project?.assets.length || 0)),h(W.Button,{icon:'upload',...assetsAction},assetsLabel),project?h('a',{className:'w-button',href:urlFor(project,'source'),download:''},h(W.Icon,{name:'download',size:16}),t('下载可编辑工程','Download editable project')):null),
  h('p',{className:'w-muted'},t('导出使用本地 ','Exports use the local ')+title+t(' 引擎。',' engine.')),h('p',{className:'w-muted'},t('图片、音频和无声视频；单文件 20 MB，工程合计 40 MB。','Images, audio and muted video; 20 MB per file, 40 MB per project.')),engine==='remotion'?h('a',{href:'https://www.remotion.dev/license',target:'_blank',rel:'noopener noreferrer'},t('Remotion 许可说明','Remotion license')):null)))),
  project && exportReview ? h(W.Dialog,{className:'dmw media-dialog',title:t('导出前检查','Check before export'),closeLabel:t('取消导出','Cancel export'),busy:running,onClose:()=>setExportReview(false)},
@@ -545,6 +627,7 @@ h('div',{className:'media-field'},h('label', { htmlFor: controlId+'-duration' },
  render && render.revision !== project.revision ? h(W.Status, null, t('上一份 MP4 对应修订 ', 'The last MP4 uses revision ') + render.revision + t('，本次会生成修订 ', '; this export creates revision ') + project.revision + t(' 的新成品；旧成品保留在导出记录中。', '. Older files stay in Exports.')) : null,
  h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'primary', icon: 'download', disabled: running || dirty || !environment.ready || !!preflight, title: exportHint, onClick: () => { setExportReview(false); start('render'); } }, t('开始导出', 'Start export')), h(W.Button, { disabled: running, onClick: () => setExportReview(false) }, t('取消导出', 'Cancel export')))) : null,
  pending ? h(W.Dialog,{className:'dmw media-dialog',title:t('有未保存的修改','Unsaved changes'),closeLabel:t('留在当前','Stay here'),busy:running,onClose:()=>setPending(null)},h('p', null, t('有未保存内容，如何继续？', 'You have unsaved changes.')),
+error && !conflict ? h(W.Status,{tone:'error'},mediaError(error,lang==='en')) : null,
 conflict ? h(W.Status, { tone: 'error' }, t('此工程已在别处更新，直接保存会再次冲突。请选择放弃修改并载入最新版本，或留在当前复制需要的输入。', 'This project changed elsewhere, so saving again would conflict. Discard and load the latest revision, or stay here to copy your input.')) : null,
  !canSave && !conflict ? h(W.Status, { tone: 'warn' }, saveHint) : null,
  h('div', { className: 'w-toolbar' },

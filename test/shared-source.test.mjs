@@ -1,17 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { differences, digest, readManifest } from '../scripts/lib/shared-source.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const name = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name
 const peer = join(root, '..', name === 'dsh-hyperframes' ? 'dsh-remotion' : 'dsh-hyperframes')
+const manifest = readManifest(root)
+const hint = 'Review the shared changes, then run dsh-hyperframes/scripts/sync-skill-bundle.mjs'
+
+test('vendored skills and media sources match the local manifest even in a standalone checkout', () => {
+  assert.deepEqual(differences(root, manifest), [], hint)
+})
+
 test('vendored skills and media sources stay in sync', {
   skip: !existsSync(join(peer, 'package.json')) && 'Standalone checkout: sibling development source is unavailable',
 }, () => {
-  for (const file of ['src/skill-bundle.ts', 'test/skill-bundle.test.mjs', 'test/shared-source.test.mjs', 'scripts/lib/upstream-sync.mjs', 'test/upstream-sync.test.mjs', 'test/skill-release.test.mjs', 'src/media-templates.ts', 'src/media-store.ts', 'src/media-workbench.ts', 'src/media-runtime.ts', 'src/media-log.ts', 'test/media-runtime.test.mjs', 'test/media-log.test.mjs', 'test/audit-regressions.test.mjs', 'test/director-scenes.test.mjs', 'src/trash.ts', 'src/npm-cli.ts', 'test/npm-cli.test.mjs', 'templates/client.js', 'templates/panels/video.js', 'templates/panels/library.js', 'templates/workbench-ui.js', 'templates/DESIGN.md', 'scripts/build-client.mjs', 'test/media-workbench.test.mjs', 'test/workbench-v2.test.mjs']) {
-    const normalize = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
-    assert.equal(normalize(join(root, file)), normalize(join(peer, file)), file + ': run dsh-hyperframes/scripts/sync-skill-bundle.mjs')
-  }
+  assert.deepEqual(readManifest(peer), manifest, hint)
+  assert.deepEqual(differences(peer, manifest), [], hint)
+})
+
+test('shared source verification tolerates CRLF and reports both changed and missing files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'media-source-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'same'), 'one\r\ntwo\r\n')
+  writeFileSync(join(dir, 'changed'), 'two')
+  assert.deepEqual(differences(dir, { same: digest('one\ntwo\n'), changed: digest('one'), absent: digest('') }),
+    ['changed: changed', 'missing: absent'])
 })
