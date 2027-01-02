@@ -621,7 +621,12 @@ export class MediaWorkbench {
             try { value = await this.store.trash(id, v.revision, archived) } finally { await unlock() }
             break
           }
+          // A distinct action prevents an older server from interpreting a selection as clear-all.
+          case 'trashArchiveSelection':
           case 'trashArchived': {
+            if (v.action === 'trashArchiveSelection' && !Array.isArray(v.items)) {
+              throw new MediaError('请先选择已归档工程。', 'BAD_REQUEST')
+            }
             if (v.confirmed !== true) throw new MediaError('请明确确认清空已归档工程。', 'CONFIRM_REQUIRED')
             if ([...this.jobs.values()].some(j => j.view.state === 'running')) {
               throw new MediaConflict('已有预览或渲染正在运行，请先关闭预览或取消渲染，再清空已归档工程。')
@@ -631,7 +636,7 @@ export class MediaWorkbench {
               if (error.code === 'ELOCKED') throw new MediaConflict('已有预览或渲染正在运行，请先关闭预览或取消渲染，再清空已归档工程。')
               throw error
             })
-            try { value = await this.store.trashArchived() } finally { await unlock() }
+            try { value = await this.store.trashArchived(v.items) } finally { await unlock() }
             break
           }
           case 'trashCorrupted': {

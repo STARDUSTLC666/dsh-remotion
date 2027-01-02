@@ -35,8 +35,9 @@ export declare class MediaStore {
     archive(id: string, revision: unknown, restore?: boolean): Promise<MediaProject>;
     /** Move a managed project directory (active or archived) into the OS Recycle Bin / Trash. */
     trash(id: string, revision: unknown, archived?: boolean): Promise<MediaProject>;
-    /** Move all currently archived project directories into the OS Recycle Bin / Trash in a single batch. */
-    trashArchived(): Promise<{
+    /** An explicit selection is checked as a unit while archive/restore are locked.
+     * Omitted only for the original, unfiltered trashArchived request. */
+    trashArchived(expected?: unknown): Promise<{
         trashedCount: number;
         ids: string[];
     }>;

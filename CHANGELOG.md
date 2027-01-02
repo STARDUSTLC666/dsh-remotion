@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.15.1 (2027-01-02)
+
+- 搜索归档后可只整理匹配的工程。确认清单显示工程编号、时间和修订号，每次最多 100 项。新归档的工程不会被顺带移走。清单内有工程已恢复或变更时整批停止，请核对后再试。
+- Move only the matching archived projects to the Recycle Bin. Review IDs, timestamps and revisions for up to 100 items per batch. Newly archived projects stay untouched. If a selected project changed or was restored, the entire batch stops for review.
+
 ## 0.15.0 (2026-12-29)
 
 - 编辑冲突时可以对比最新版并保留本地修改。工程备份按修订版本下载，新增素材与成片在下载时校验内容，旧工程仍可读取。取消任务后等待进程退出再释放工作台。保留 Remotion 专属的 Studio、浏览器和渲染设置。

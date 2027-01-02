@@ -726,3 +726,38 @@ test('prepare and render with the installed CLI without exposing host modules in
   assert.equal(seen.entries.includes('node_modules'), false)
   assert.equal(await readFile(gsap, 'utf8'), seen.gsap, 'cleanup keeps the original installation intact')
 })
+
+test('archive confirmation is scoped to the displayed revisions, not the live archive', async t => {
+  const batches = []
+  const { store, workbench: w } = await fixture(t, 'remotion', { trashPaths: async paths => {
+    batches.push([...paths])
+    const { rename } = await import('node:fs/promises')
+    for (const path of paths) await rename(path, path + '.mock-trash')
+    return { moved: [...paths], missing: [] }
+  } })
+  async function archive(title) {
+    const { id, revision, updated } = await store.create({ ...fields, title })
+    await store.archive(id, revision)
+    return { id, revision, updated }
+  }
+  const one = await archive('one')
+  const two = await archive('two')
+  const action = 'trashArchiveSelection'
+  const commit = items => request(w, { action, confirmed: true, items })
+  assert.equal((await request(w, { action, items: [one] })).status, 400)
+  for (const bad of [undefined, [], null, [null], [one, one], [{ ...one, revision: '1' }], Array(101).fill(one)]) {
+    assert.equal((await commit(bad)).status, 400)
+  }
+  assert.equal((await commit([one, { ...two, revision: two.revision + 1 }])).status, 409)
+  assert.equal((await commit([one, { ...two, updated: '2024-01-01T00:00:00Z' }])).status, 409)
+  await store.archive(two.id, two.revision, true)
+  assert.equal((await commit([one, two])).status, 409)
+  assert.equal(batches.length, 0, 'no partial moves on stale confirmation')
+  const later = await archive('newer')
+  const expectedPath = await store.path(one.id, true)
+  const result = await commit([one])
+  assert.equal(result.status, 200)
+  assert.deepEqual((await result.json()).value.ids, [one.id])
+  assert.deepEqual(batches, [[expectedPath]])
+  assert.equal((await store.get(later.id, true)).title, 'newer')
+})

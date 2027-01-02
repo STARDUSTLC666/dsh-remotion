@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({ id: 'dsh-__ENGINE__', factory: require => {
                 PROJECT_NOT_FOUND: 'This project folder no longer exists on disk. The list has been refreshed.',
                 PROJECT_NOT_CORRUPT: 'This project is healthy and cannot be removed as a damaged folder.',
                 CONFIRM_REQUIRED: 'Confirm this action before continuing.',
+                ARCHIVE_CHANGED: 'The archive changed. Nothing was moved. Review the updated list and try again.',
                 CONFLICT: 'The project changed. Reopen the latest version and compare it with your preserved input.',
                 JOB_CONFLICT: 'A similar job is already running. Wait for it to finish or cancel it first.',
                 JOB_TIMEOUT: 'The job timed out and was stopped. Your project is preserved.',
@@ -427,8 +428,19 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
                     ? t('原工程目录已不存在，已从列表清理。', 'Project folder was already missing on disk; removed the stale entry from the list.')
                     : t('工程已移入系统回收站，可在系统回收站还原。', 'Project moved to the system Recycle Bin. Restore it from your OS Recycle Bin if needed.'));
             }
-            async function trashAllArchived() {
-                const result = await api({ action: 'trashArchived', confirmed: true });
+            async function trashArchiveSelection() {
+                if (!clearArchivedDialog?.length) return;
+                const items = clearArchivedDialog.map(({ id, revision, updated }) => ({ id, revision, updated }));
+                let result;
+                try {
+                    result = await api({ action: 'trashArchiveSelection', items, confirmed: true });
+                } catch (error) {
+                    if (error?.code === 'ARCHIVE_CHANGED') {
+                        setClearArchivedDialog(false);
+                        await refresh().catch(() => {});
+                    }
+                    throw error;
+                }
                 setClearArchivedDialog(false);
                 await refresh().catch(() => {});
                 setNotice(result?.trashedCount > 0
@@ -592,10 +604,17 @@ __stardustUpdatesGuard(React, "dsh-__ENGINE__", { dirty, busy: busy || activeJob
  job.state==='failed'?h(W.Button,{variant:'primary',icon:'refresh',disabled:running || job.kind!=='prepare' && (dirty || !project || !!preflight || job.projectId!==project.id),title:dirty?t('先保存修改，再用同一修订重试。','Save your changes before retrying the same revision.'):job.kind!=='prepare' && !project?t('先在工程库打开工程，再重试本次任务。','Open the project from the list before retrying this task.'):t('重试失败的官方任务；工程已保留。','Retry the failed official task; your project is preserved.'),onClick:()=>start(job.kind==='prepare'?'prepare':job.kind)},t('重试本次任务','Retry this task')):null,
  h('details',null,h('summary',null,t('查看运行记录','Show job log')),h('pre',null,job.lines.join('\n')))) : null,
  h('div',{key:(project||creating?'ed:':'lib:')+activeViewTab,className:'w-tab-panel dsh-tab-panel','data-dsh-tab-panel':'',role:'tabpanel'},
- !project && !creating ? libraryTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : libraryTab === 'archives' ? archived.length ? h('section',{className:'media-project-list'},h('div', { className: 'bar', style: { justifyContent: 'space-between' } }, h('p', { className: 'muted', style: { margin: 0 } }, t('归档保留素材与成品，不占当前 30 个工程名额。恢复后可以继续编辑。', 'Archives retain media and output, freeing an active project slot. Restore to edit again.')), h(W.Button, { variant: 'outline', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => { setError(''); setClearArchivedDialog(true); } }, t('清空已归档（全部移入回收站）', 'Clear archived (Recycle Bin)'))),
-h(ProjectLibrary,{items:archived,scope:'archives',language:lang,t,searchHint:t('搜索归档工程','Search archived projects'),searchText:p=>[p.title,p.body,p.template].join(' '),updatedAt:p=>p.updated,renderItem:p=>h('div', { className: 'bar dsh-row', 'data-dsh-row': '', 'data-dsh-card': '', key: p.id }, h('div', { className: 'media-archive-summary' },
+ !project && !creating ? libraryTab === 'environment' ? h(MediaEnvironment,{engine,environment,activeJob,job,busy,start,t}) : libraryTab === 'archives' ? archived.length ? h('section',{className:'media-project-list'},h('div', { className: 'bar', style: { justifyContent: 'space-between' } }, h('p', { className: 'muted', style: { margin: 0 } }, t('归档保留素材与成品，不占当前 30 个工程名额。恢复后可以继续编辑。', 'Archives retain media and output, freeing an active project slot. Restore to edit again.'))),
+h(ProjectLibrary,{items:archived,scope:'archives',language:lang,t,
+ renderActions: (visible, filtered) => h('div', { className:'w-toolbar' },
+   h(W.Button, { variant:'outline', icon:'trash', disabled: busy || dirty || activeJob,
+     onClick: () => { setError(''); setClearArchivedDialog(visible.slice(0, 100)); } },
+     visible.length > 100 ? t('将前 100 个结果移入回收站', 'Move first 100 results to Recycle Bin')
+       : filtered ? t('将搜索结果移入回收站（' + visible.length + '）', 'Move matches to Recycle Bin (' + visible.length + ')')
+       : t('清空已归档（' + visible.length + '）', 'Clear archived (' + visible.length + ')'))),
+ searchHint:t('搜索标题、正文、模板或编号','Search title, body, template or ID'),searchText:p=>[p.title,p.body,p.template,p.id].join(' '),updatedAt:p=>p.updated,renderItem:p=>h('div', { className: 'bar dsh-row', 'data-dsh-row': '', 'data-dsh-card': '', key: p.id }, h('div', { className: 'media-archive-summary' },
  h('strong', { 'data-dsh-serif': '' }, p.title),
- h('p', { className: 'w-muted' }, [p.duration + 's', 'R' + p.revision, p.updated && new Date(p.updated).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')].filter(Boolean).join(' · '))),
+ h('p', { className: 'w-muted' }, [p.duration + 's', 'R' + p.revision, p.updated && new Date(p.updated).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN'), p.id.slice(0,8)].filter(Boolean).join(' · '))),
  h('div', { className: 'dsh-row-actions', 'data-always-visible': 'true', 'data-window-drag-exclude': '' }, h(W.Button, { variant: 'primary', icon: 'reply', disabled: busy || dirty || activeJob, onClick: () => perform(async () => { try { await api({ action: 'restore', id: p.id, revision: p.revision, confirmed: true }); } catch (e) { if (e?.status === 404 || e?.code === 'PROJECT_NOT_FOUND') await refresh().catch(() => {}); throw e; } await refresh(); await open(p.id); setNotice(t('工程已恢复。', 'Project restored.')); }) }, t('恢复工程', 'Restore project')), h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => setTrashTarget({ project: p, archived: true }) }, t('移入回收站', 'Move to Recycle Bin'))))})) : h(W.Empty,{title:t('没有归档工程','No archived projects'),icon:'folder'}) : projects.length ? h('div',{className:'media-project-list','data-tour':'media-projects'},h(ProjectLibrary,{items:projects,language:lang,t,searchHint:t('搜索标题、正文或模板','Search titles, text or templates'),searchText:p=>[p.title,p.body,p.template,templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh']].join(' '),updatedAt:p=>p.updated,renderItem:p=>h(W.Row,{key:p.id,title:p.title,disabled:running,
  status:p.renders?.length ? (p.renders[0].revision===p.revision?t('已导出','Exported'):t('需重新导出','Export out of date')) : t('未导出','No export'),
  meta:({landscape:'16:9',portrait:'9:16',square:'1:1'}[p.format] || '')+' · '+p.duration+t(' 秒 · 修订 ',' sec · revision ')+p.revision,description:[templates.find(row=>row.id===p.template)?.[lang==='en'?'en':'zh'] || p.template,p.body?.trim().replace(/\s+/g,' ').slice(0,54),p.updated && new Date(p.updated).toLocaleString(lang==='en'?'en-US':'zh-CN')].filter(Boolean).join(' · '),actions:h('div',{className:'media-doc-actions'},h(W.Button,{size:'sm',icon:'edit',disabled:running,onClick:()=>{setEditorTab('content');navigate(p.id);}},t('编辑','Open')),h(W.Button,{size:'sm',variant:'ghost',icon:'folder',disabled:busy||dirty||activeJob,onClick:()=>setArchiveTarget(p)},t('归档','Archive')),h(W.Button,{size:'sm',variant:'ghost',icon:'trash',disabled:busy||dirty||activeJob,onClick:()=>setTrashTarget({project:p,archived:false})},t('移入回收站','Trash'))),onClick:()=>{setEditorTab('content');navigate(p.id);}})})) : h(MediaStart,{engine,templates,lang,t,busy:running,onSelect:beginProject}) :
@@ -642,11 +661,13 @@ h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'primary', icon: 'fo
   h('p', { className: 'w-muted' }, t('将把该工程目录（含工程配置、已上传素材副本和已导出 MP4）移入系统回收站，可在系统回收站中还原；未保存修改需先处理。', 'Moves this project folder (settings, uploaded media copies and exported MP4s) to the system Recycle Bin / Trash so you can restore it later. Save or discard pending edits first.')),
   error ? h(W.Status, { tone: 'error' }, mediaError(error, lang === 'en')) : null,
   h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => perform(() => trashProject(trashTarget)) }, t('确认移入回收站', 'Move to Recycle Bin')), h(W.Button, { disabled: busy, onClick: () => setTrashTarget(null) }, t('取消', 'Cancel')))) : null,
- clearArchivedDialog ? h(W.Dialog,{className:'dmw media-dialog',title:t('清空已归档工程','Clear all archived projects'),closeLabel:t('取消','Cancel'),busy:busy || activeJob,onClose:()=>setClearArchivedDialog(false)},
-  h('p', null, t(`确定将全部 ${archived.length} 个已归档工程一次性移入系统回收站吗？移入后仍可在系统回收站中还原。`, `Move all ${archived.length} archived project(s) to the system Recycle Bin in one batch? You can restore them from your OS Recycle Bin later.`)),
-  archived.length > 0 ? h('ul', { className: 'media-export-checks' }, archived.slice(0, 8).map(item => h('li', { key: item.id }, item.title)), archived.length > 8 ? h('li', { key: 'more', className: 'w-muted' }, t(`以及其余 ${archived.length - 8} 个已归档工程…`, `and ${archived.length - 8} more archived project(s)…`)) : null) : null,
+ clearArchivedDialog ? h(W.Dialog,{className:'dmw media-dialog',title:t('核对归档工程','Review archived projects'),closeLabel:t('取消','Cancel'),busy:busy || activeJob,onClose:()=>setClearArchivedDialog(false)},
+  h('p', null, t('仅将下列 ' + clearArchivedDialog.length + ' 个工程连同素材和成品移入系统回收站。清单外的工程会保留。',
+    'Only these ' + clearArchivedDialog.length + ' projects, their media and exports will move to the system Recycle Bin. Other projects will stay in the archive.')),
+  h('ul', { className: 'media-export-checks', style: {maxHeight:'36vh', overflowY:'auto'} },
+    clearArchivedDialog.map(item => h('li', { key: item.id }, item.title, ' · R', item.revision, ' · ', new Date(item.updated).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN'), ' · ', item.id.slice(0,8)))),
   error ? h(W.Status, { tone: 'error' }, mediaError(error, lang === 'en')) : null,
-  h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => perform(trashAllArchived) }, t('确认全部移入回收站', 'Move all to Recycle Bin')), h(W.Button, { disabled: busy, onClick: () => setClearArchivedDialog(false) }, t('取消', 'Cancel')))) : null,
+  h('div', { className: 'w-toolbar' }, h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || dirty || activeJob, onClick: () => perform(trashArchiveSelection) }, t('确认移入回收站（' + clearArchivedDialog.length + '）', 'Move to Recycle Bin (' + clearArchivedDialog.length + ')')), h(W.Button, { disabled: busy, onClick: () => setClearArchivedDialog(false) }, t('取消', 'Cancel')))) : null,
  corruptedDialog ? h(W.Dialog,{className:'dmw media-dialog',title:t('清理损坏工程目录','Clean up damaged project folders'),closeLabel:t('取消','Cancel'),busy:busy || activeJob,onClose:()=>setCorruptedDialog(false)},
   h('p', null, t(`共检测到 ${corruptedProjects.length || corruptedCount} 个损坏工程目录。移入系统回收站后黄色提醒将消除，且可在系统回收站中找回原始文件。`, `Found ${corruptedProjects.length || corruptedCount} damaged project folder(s). Moving them to the OS Recycle Bin clears the warning while keeping the original files recoverable.`)),
   corruptedProjects.length > 0 ? h('ul', { className: 'media-export-checks' }, corruptedProjects.map(item => h('li', { key: (item.archived ? 'a:' : 'p:') + item.id }, h('code', null, (item.archived ? 'archives/' : 'projects/') + item.id), ' — ', item.detail))) : null,

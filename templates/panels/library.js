@@ -26,7 +26,7 @@ function MediaStart({ engine, templates, lang, t, busy, onSelect }) {
 
 // Per-view preferences stay in this plugin instance; user files are never changed.
 const projectLibraryPreferences = new Map();
-function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText, updatedAt, renderItem, t, searchHint }) {
+function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText, updatedAt, renderItem, t, searchHint, renderActions }) {
   const saved = projectLibraryPreferences.get(scope);
   const [query, setQuery] = React.useState(saved?.query || '');
   const [order, setOrder] = React.useState(saved?.order || 'updated');
@@ -55,7 +55,7 @@ function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText
           onKeyDown: e => {
             if (e.key !== 'Escape' || !query) return;
             e.stopPropagation();
-            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            if (e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return;
             e.preventDefault();
             change('', order);
           } })),
@@ -67,6 +67,7 @@ function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText
       query ? h(W.Button, { variant: 'ghost', icon: 'close', onClick: () => change('', order) }, t('清空搜索', 'Clear search')) : null),
     h('p', { className: 'w-muted project-library-count', role: 'status', 'aria-live': 'polite' },
       t('显示 ', 'Showing ') + visible.length + ' / ' + items.length + t(' 个工程', ' projects')),
+    renderActions && visible.length ? renderActions(visible, !!query.trim()) : null,
     visible.length ? h('div', { className: 'project-library-list' }, visible.map(renderItem)) : h(W.Empty, { title: t('没有匹配的工程', 'No matching projects'), icon: 'folder' },
       t('换个关键词，或清空搜索查看全部工程。', 'Try another keyword or clear the search to show all projects.')));
 }
